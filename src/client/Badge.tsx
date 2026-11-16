@@ -329,9 +329,15 @@ export function LiangxiangBadge(): ReactElement {
     playVolumePreview()
   }, [])
   const [liangciOpen, setLiangciOpen] = useState(false)
-  const closeLiangci = useCallback(() => {
+  const closeLiangci = useCallback((keyboardClose?: boolean) => {
+    const keyboard = keyboardClose ?? modalOpenedByKeyboard.current
     quietRitualReturn(modalOpenedByKeyboard.current)
     setLiangciOpen(false)
+    requestAnimationFrame(() => {
+      const target = anchorRef.current?.querySelector<HTMLButtonElement>('[data-liangxiang-liangci-entry]')
+      if (keyboard) target?.focus({ preventScroll: true })
+      else target?.blur()
+    })
   }, [quietRitualReturn])
   const [marketOpen, setMarketOpen] = useState(false)
   const marketReturnTarget = useRef<HTMLButtonElement | null>(null)
@@ -1182,6 +1188,7 @@ export function LiangxiangBadge(): ReactElement {
           reducedMotion={reducedMotion}
           onClose={closeLiangci}
           onRetry={() => { void store.loadHistory() }}
+          restoreFocus={false}
         />
       )}
       {marketOpen && <MarketDialog key={state.authorityMode === 'LOCAL_FAKE_DEV' ? 'local' : 'online'} reducedMotion={reducedMotion} online={state.authorityMode !== 'LOCAL_FAKE_DEV'} onClose={closeMarket} restoreFocus={false}

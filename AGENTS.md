@@ -45,9 +45,12 @@ only the tips of a clipped full plant. Two little stones per side stay at the
 roots. Above 100, an occasional small whale performs the same two puffs;
 foreground bubbles grow upward from above its head and pop at the live water
 surface, away from the portrait. Hide/static/unmount cancels all local motion.
-The left caption defaults to today's earned total. Confirmed settlements
-briefly show gained incense and then available incense; confirmed vote spending
-also briefly shows personal available incense. Repeated frames must not replay
+The left caption permanently shows today's earned total; the equally styled
+right caption permanently shows personal available incense. Next-incense
+progress stays on the ring with exact accessible copy. Confirmed settlements
+and explicit balance inspection use the existing feedback row; never add a
+one-sided full-limit label. Daily limits must come from authority, never demo
+thresholds, water height or wallet size. Repeated frames must not replay
 that feedback, while consecutive accepted votes keep the balance readable.
 Sustained request activity never replaces the daily caption. It may grow small
 bubbles near the plants, rising and popping at the actual water surface, without

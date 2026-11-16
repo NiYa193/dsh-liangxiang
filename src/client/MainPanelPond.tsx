@@ -31,6 +31,9 @@ export interface MainPanelPondProps {
   active?: boolean
   /** Cosmetic only; never restarts the fish lifecycle or changes water depth. */
   streamingActive?: boolean
+  /** Confirmed receipt only; affects decorative bubble density, never water. */
+  condensedIncense?: number
+  settlementSequence?: number
   pondRef?: Ref<HTMLDivElement>
 }
 
@@ -75,7 +78,7 @@ export const MAIN_PANEL_POND_CSS = `
 .@P-bubble-orb{position:absolute;inset:0;display:block;box-sizing:border-box;border:1px solid color-mix(in srgb,var(@Vblue) 65%,var(@Vpaper));border-radius:50%;background:radial-gradient(circle at 30% 26%,color-mix(in srgb,var(@Vpaper) 72%,transparent) 0 12%,transparent 24%),color-mix(in srgb,var(@Vwater) 12%,transparent)}
 .@P-pop{position:absolute;left:-6px;top:3px;display:block;box-sizing:border-box;width:22px;height:4px;opacity:0;border:1px solid var(@Vblue);border-radius:50%}
 [data-liangxiang-stream-bubble] .@P-pop{left:50%;top:50%;translate:-50% -50%;width:max(18px,calc(var(--bubble-size) * 2.2));height:max(3px,calc(var(--bubble-size) * .4))}
-[data-@P][data-streaming=false] [data-@P-activity],[data-@P][data-fish-eligible=false] :is([data-@P-actors],[data-@P-bubbles]){display:none}
+[data-@P][data-streaming=false]:not([data-bubble-active=true]) [data-@P-activity],[data-@P][data-fish-eligible=false] :is([data-@P-actors],[data-@P-bubbles]){display:none}
 .@P-bubble[data-stage=rise] .@P-pop{display:none}
 .@P-bubble[data-stage=pop] .@P-bubble-orb{display:none}
 .@P-bubble[data-stage=pop] .@P-pop{animation:@P-ring 1.5s ease-out both}
@@ -94,7 +97,7 @@ export const MAIN_PANEL_POND_CSS = `
 `.replaceAll("@V","--liangxiang-pond-").replaceAll('@P', 'liangxiang-main-pond')
 
 /** No hooks or state: authority is supplied by the existing Host projection. */
-export function MainPanelPond({ remainingIncense, reducedMotion, active = true, streamingActive = false, pondRef }: MainPanelPondProps): ReactElement {
+export function MainPanelPond({ remainingIncense, reducedMotion, active = true, streamingActive = false, condensedIncense = 0, settlementSequence = 0, pondRef }: MainPanelPondProps): ReactElement {
   const geometry = mainPondGeometry(remainingIncense)
   const style = {
     '--liangxiang-pond-drop': `${geometry.waterDrop}px`,
@@ -104,6 +107,7 @@ export function MainPanelPond({ remainingIncense, reducedMotion, active = true, 
   } as CSSProperties
   return <div ref={pondRef} data-liangxiang-main-pond="" data-motion={!reducedMotion} data-active={active}
     data-streaming={streamingActive} data-fish-eligible={geometry.fishEligible}
+    data-condensed={condensedIncense} data-settlement={settlementSequence}
     data-fish="false" data-water-drop={geometry.waterDrop} data-plant-growth={geometry.plantGrowth}
     aria-hidden="true" style={style}>
     <style>{MAIN_PANEL_POND_CSS}</style>
@@ -124,7 +128,7 @@ export function MainPanelPond({ remainingIncense, reducedMotion, active = true, 
     <div data-liangxiang-main-pond-bubbles="">{(['left', 'right'] as const).map(side => <span key={side} data-side={side} className="liangxiang-main-pond-bubble" hidden>
       <i className="liangxiang-main-pond-bubble-orb" /><i className="liangxiang-main-pond-pop" /><i className="liangxiang-main-pond-pop" />
     </span>)}</div>
-    <div data-liangxiang-main-pond-activity="">{(['left', 'right'] as const).map(side => <span key={side} data-side={side} data-liangxiang-stream-bubble="" className="liangxiang-main-pond-bubble" hidden>
+    <div data-liangxiang-main-pond-activity="">{Array.from({ length: 8 }, (_, index) => <span key={index} data-side={index % 2 ? 'right' : 'left'} data-liangxiang-stream-bubble="" className="liangxiang-main-pond-bubble" hidden>
       <i className="liangxiang-main-pond-bubble-orb" /><i className="liangxiang-main-pond-pop" /><i className="liangxiang-main-pond-pop" />
     </span>)}</div>
   </div>
@@ -147,7 +151,12 @@ function surfaceAt(root: HTMLElement, path: SVGPathElement, screenX: number): nu
   } catch { return fallback }
 }
 
-/** Request-only plant bubbles. DOM observation keeps their clock independent of the whale. */
+/** A restrained receipt burst: approximate quantity, never a minting rule. */
+export function condensationBubbleCount(value: number): number {
+  return Number.isSafeInteger(value) && value > 0 ? 3 + Math.min(4, Math.floor(Math.log2(value))) : 0
+}
+
+/** Plant bubbles have an independent clock from the whale's unchanged two puffs. */
 export function attachMainPanelPondActivity(root: HTMLDivElement): () => void {
   if (typeof MutationObserver === 'undefined') return () => undefined
   const surface = root.querySelector<SVGPathElement>('.liangxiang-main-pond-gleam')
@@ -156,36 +165,40 @@ export function attachMainPanelPondActivity(root: HTMLDivElement): () => void {
   if (!surface || !water || !bubbles.length) return () => undefined
   const media = window.matchMedia('(prefers-reduced-motion: reduce)')
   const timers = new Set<ReturnType<typeof setTimeout>>(), animations = new Set<Animation>()
-  let disposed = false, generation = 0, side = 0
+  let disposed = false, generation = 0, side = 0, pending = 0
+  let scheduled: ReturnType<typeof setTimeout> | undefined
+  let receipt = Number(root.dataset.settlement ?? 0), gained = Number(root.dataset.condensed ?? 0)
+  let previousStream = root.dataset.streaming, geometryKey = '', receiptBurst = false
   const canRun = (): boolean => !disposed && root.isConnected && !document.hidden && !media.matches
-    && root.dataset.streaming === 'true' && root.dataset.active !== 'false' && root.dataset.motion !== 'false'
+    && root.dataset.active !== 'false' && root.dataset.motion !== 'false'
     && root.dataset.available !== 'false' && Number(root.dataset.waterDrop ?? 128) < 120
   const later = (callback: () => void, delay: number): void => {
     const timer = setTimeout(() => { timers.delete(timer); callback() }, delay)
     timers.add(timer)
   }
   const clear = (): void => {
-    generation++;timers.forEach(clearTimeout);timers.clear()
+    generation++;pending = 0;receiptBurst = false;scheduled = undefined;root.dataset.bubbleActive = 'false';timers.forEach(clearTimeout);timers.clear()
     animations.forEach(animation => animation.cancel());animations.clear()
     for (const bubble of bubbles) { bubble.hidden = true;delete bubble.dataset.stage }
   }
-  const emit = (id: number): void => {
-    const bubble = bubbles[side++ % bubbles.length]!
-    if (!bubble.hidden) return
+  const emit = (id: number): boolean => {
+    const start = side++ % bubbles.length
+    const bubble = Array.from({ length: bubbles.length }, (_, i) => bubbles[(start + i) % bubbles.length]!).find(item => item.hidden)
+    if (!bubble) return false
     const plant = root.querySelector<HTMLElement>(`.liangxiang-main-pond-grass[data-side=${bubble.dataset.side}]`)
     const orb = bubble.querySelector<HTMLElement>('.liangxiang-main-pond-bubble-orb')
-    if (!plant || !orb || typeof bubble.animate !== 'function') return
+    if (!plant || !orb || typeof bubble.animate !== 'function') return false
     const origin = root.getBoundingClientRect(), leaf = plant.getBoundingClientRect()
-    const x = (leaf.left + leaf.right) / 2 - origin.left
+    const x = (leaf.left + leaf.right) / 2 - origin.left + (side % 3 - 1) * 3
     const waterY = surfaceAt(root, surface, origin.left + x)
     const bottom = water.getBoundingClientRect().bottom - origin.top, depth = bottom - waterY
-    if (depth < 5) return
+    if (depth < 5) return false
     const size = Math.min(8, Math.max(3.5, depth * .5))
     const y = Math.min(bottom - size / 2 - 1, Math.max(waterY + size / 2, leaf.bottom - origin.top - leaf.height * .4))
     bubble.style.setProperty('--bubble-size', `${size}px`)
     bubble.style.width = bubble.style.height = `${size}px`
     bubble.style.left = `${x - size / 2}px`;bubble.style.top = `${y - size / 2}px`
-    bubble.hidden = false;bubble.dataset.stage = 'rise'
+    root.dataset.bubbleActive = 'true';bubble.hidden = false;bubble.dataset.stage = 'rise'
     bubble.dataset.birthY = String(y);bubble.dataset.surfaceY = String(waterY)
     const duration = Math.min(1_600, 650 + Math.max(0, y - waterY) * 17)
     const rise = bubble.animate([{ transform: 'translateY(0px)' }, { transform: `translateY(${waterY - y}px)` }], { duration, easing: 'cubic-bezier(.25,.55,.4,1)', fill: 'forwards' })
@@ -200,16 +213,35 @@ export function attachMainPanelPondActivity(root: HTMLDivElement): () => void {
         if (id !== generation) return
         bubble.hidden = true
         for (const animation of [rise, grow]) { animations.delete(animation);animation.cancel() }
+        if (animations.size === 0 && pending === 0) { receiptBurst = false;root.dataset.bubbleActive = 'false' }
       }, BUBBLE_POP_MS)
     }).catch(() => undefined)
+    return true
+  }
+  const wake = (delay: number): void => {
+    if (scheduled !== undefined || !canRun() || (pending === 0 && root.dataset.streaming !== 'true')) return
+    const timer = setTimeout(() => { timers.delete(timer);scheduled = undefined;tick() }, delay)
+    scheduled = timer;timers.add(timer)
   }
   const tick = (): void => {
     if (!canRun()) return
-    emit(generation);later(tick, 2_800)
+    if (emit(generation) && pending > 0) pending--
+    wake(pending > 0 ? 500 : 1_200)
   }
-  const refresh = (): void => { clear();if (canRun()) later(tick, 200) }
+  const refresh = (): void => {
+    const sequence = Number(root.dataset.settlement ?? 0), amount = Number(root.dataset.condensed ?? 0)
+    const count = sequence !== receipt ? condensationBubbleCount(amount)
+      : Math.max(0, condensationBubbleCount(amount) - condensationBubbleCount(gained))
+    receipt = sequence;gained = amount
+    const key = [root.dataset.waterDrop, root.dataset.active, root.dataset.motion, root.dataset.available, document.hidden, media.matches].join(':')
+    if (key !== geometryKey || !canRun() || (previousStream === 'true' && root.dataset.streaming !== 'true' && pending === 0 && count === 0 && !receiptBurst)) clear()
+    geometryKey = key;previousStream = root.dataset.streaming
+    if (!canRun()) return
+    pending = Math.min(8, pending + count);if (count > 0) receiptBurst = true
+    wake(200)
+  }
   const observer = new MutationObserver(refresh)
-  observer.observe(root, { attributes: true, attributeFilter: ['data-streaming', 'data-water-drop', 'data-active', 'data-motion', 'data-available'] })
+  observer.observe(root, { attributes: true, attributeFilter: ['data-streaming', 'data-water-drop', 'data-active', 'data-motion', 'data-available', 'data-condensed', 'data-settlement'] })
   document.addEventListener('visibilitychange', refresh);media.addEventListener('change', refresh)
   refresh()
   return () => {

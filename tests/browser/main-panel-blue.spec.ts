@@ -175,7 +175,9 @@ test('large confirmed amounts fit both the project palette and OS-light DSH-dark
 })
 
 test('continuous activity keeps the daily caption while a confirmed receipt retires and duplicate frames stay quiet', async ({ page }) => {
-  const fixture = await installBlueFixture(page), caption = fixture.panel.locator('[data-liangxiang-personal-caption]')
+  const fixture = await installBlueFixture(page), caption = fixture.panel.locator('[data-liangxiang-personal-caption][data-kind=earned]')
+  // The shared clean-Profile boot deliberately starts with reduced motion.
+  await page.emulateMedia({reducedMotion:'no-preference'})
   await fixture.emit(wire => ({ ...wire, streamingActive: true }))
   await expect(caption).toHaveAttribute('data-view', 'daily')
   await expect(caption.locator('[data-caption-label]')).toHaveText('今日凝香')
@@ -191,7 +193,13 @@ test('continuous activity keeps the daily caption while a confirmed receipt reti
     confirmedEffectiveTokensToday: 15 * 50_000 + 17_000,
     remainingIncense: 1_003, wallet: { ...wire.personal.wallet!, available_incense: 1_003, total_incense: 1_003 } } }))
   await expect(caption).toHaveAttribute('data-view', 'gain')
-  await expect(caption.locator('[data-caption-amount]')).toHaveText('+3')
+  await expect(caption.locator('[data-caption-amount]')).toHaveText('15')
+  await expect(fixture.panel.locator('[data-liangxiang-vote-feedback]')).toContainText('凝香 +3炷')
+  const receipt=fixture.panel.locator('[data-liangxiang-condensation-receipt]')
+  await expect(receipt).toBeVisible()
+  expect(await receipt.evaluate(element=>getComputedStyle(element).animationName)).toBe('liangxiang-receipt-arrive')
+  await expect(fixture.panel.locator('[data-caption-label]')).toHaveText(['今日凝香', '个人余香'])
+  await expect.poll(()=>fixture.panel.locator('[data-liangxiang-stream-bubble]:not([hidden])').count()).toBeGreaterThanOrEqual(2)
   await expect(caption).toHaveAttribute('data-view', 'balance', { timeout: 2_000 })
   await expect(caption).toHaveAttribute('data-view', 'daily', { timeout: 3_100 })
   await expect(caption).toHaveAttribute('aria-label', '今日凝香15炷')
@@ -202,7 +210,8 @@ test('continuous activity keeps the daily caption while a confirmed receipt reti
   await expect(fixture.panel.locator('[data-liangxiang-stream-status]')).toHaveCount(0)
   await fixture.panel.locator('[data-liangxiang-inspect-incense]').click()
   await expect(caption).toHaveAttribute('data-view', 'balance')
-  await expect(caption).toHaveAttribute('aria-label', '个人余香1,003炷')
+  await expect(caption).toHaveAttribute('aria-label', '今日凝香15炷')
+  await expect(fixture.panel.locator('[data-liangxiang-personal-caption][data-kind=available]')).toHaveAttribute('aria-label', '个人余香1,003炷')
   // A live connection may move to another case/business date without mounting
   // a new Badge. The new scope's existing totals must be fenced as history.
   await fixture.emit(wire => {

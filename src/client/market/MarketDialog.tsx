@@ -8,10 +8,11 @@ import { MarketChart } from './MarketChart.tsx'
 import { MarketFishCompanion, type FishAction, type FishReaction } from './MarketFishCompanion.tsx'
 import { MARKET_DIALOG_CSS } from './market-style.ts'
 import { MARKET_TITLE } from '../../shared/index.ts'
-import { formatMarketIncense, marketBatchName, marketBatchStatus, marketHour, marketPoolReport } from './market-presentation.ts'
+import { formatMarketIncense, marketBatchName, marketBatchStatus, marketHour, marketPoolReport, marketBatchSelectionReport } from './market-presentation.ts'
 import { marketDepthBands } from './pond-model.ts'
 import { playMarketInvest, playMarketWithdraw, playMarketSettlement } from '../sound.ts'
 import { createSettlementSoundTracker, positionSound } from './sound-feedback.ts'
+import { DialogCloseButton } from '../DialogCloseButton.tsx'
 
 const [MARKET_BRAND, MARKET_TOPIC] = MARKET_TITLE.split(' · ')
 
@@ -140,7 +141,7 @@ export function MarketDialog({ reducedMotion, online, onClose, restoreFocus = tr
     select(batch)
     reportMinute.current = `${market?.id}:${batch}:${Math.floor(now / 60_000)}`
     const selectedBatch = market?.batches.find(item => item.batch === batch)
-    if (selectedBatch && state) reactFish(`batch${batch}` as FishAction, batchReport(selectedBatch, state, now))
+    if (selectedBatch && state) reactFish(`batch${batch}` as FishAction, marketBatchSelectionReport(selectedBatch, market?.close_point ?? state.current_point), true)
   }
   const animatedNow = animated && visible && !reducedMotion
   const shownBatch = market?.batches.find(batch => batch.batch === selected)
@@ -192,7 +193,8 @@ export function MarketDialog({ reducedMotion, online, onClose, restoreFocus = tr
         <div className={marketClass('window-controls')}>
         <div className={marketClass('window-actions')}>
         <button className={marketClass('fullscreen')} type="button" data-fish-action={fullscreen ? 'restore' : 'fullscreen'} data-liangxiang-market-fullscreen="" aria-label={fullscreen ? '退出全屏香火交易' : '全屏香火交易'} aria-pressed={fullscreen} onClick={() => setFullscreen(!fullscreen)}><svg viewBox="0 0 24 24" aria-hidden="true"><path d={fullscreen ? 'M4 9h5V4M20 9h-5V4M4 15h5v5M20 15h-5v5' : 'M9 4H4v5M15 4h5v5M4 15v5h5M20 15v5h-5'} /></svg></button>
-        <button className={marketClass('close')} type="button" aria-label="关闭香火交易" onClick={onClose}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg></button>
+        <DialogCloseButton className={marketClass('close')} label="关闭香火交易" onClose={onClose}
+          style={{ color: 'var(--liangxiang-market-sub)', background: 'var(--liangxiang-market-paper-2)', borderColor: 'var(--liangxiang-market-border)' }} />
         </div>
         <button className={marketClass('motion')} type="button" role="switch" aria-checked={animated} aria-label="交易动画" data-fish-action="motion"
           title={reducedMotion ? '系统设置了减少动态，当前静态显示' : '仅影响本窗口的鱼和水波'}
@@ -207,7 +209,7 @@ export function MarketDialog({ reducedMotion, online, onClose, restoreFocus = tr
       </div>
       {fetching && <p className={marketClass('loading')} role="status" aria-live="polite">正在读取行情</p>}
       {state && online && <>
-        <MarketChart state={state} candles={view.candles} candlesIntervalMs={view.candleIntervalMs ?? 300_000} animated={animatedNow} selectedBatch={selected} onInteraction={(action, gesture, range) => reactFish(action ?? 'inspect', range ? `镜头${action === 'pan' ? '平移' : action === 'zoom-in' ? '拉近' : '拉远'}啦，${range}。` : undefined, !gesture)} {...(casePresentation === undefined ? {} : { liangziPolicyId: casePresentation.policyId })} />
+        <MarketChart state={state} candles={view.candles} candlesIntervalMs={view.candleIntervalMs ?? 300_000} animated={animatedNow} selectedBatch={selected} onInteraction={(action, gesture, range, detail) => reactFish(action ?? 'inspect', detail ?? (range ? `镜头${action === 'pan' ? '平移' : action === 'zoom-in' ? '拉近' : '拉远'}啦，${range}。` : undefined), !gesture)} {...(casePresentation === undefined ? {} : { liangziPolicyId: casePresentation.policyId })} />
         {!market && <p className={marketClass('empty')}>今日交易尚未开场，正常上香不受影响。</p>}
         {market && <>
           <div className={marketClass('stage-tabs')} role="tablist" aria-label="三次入场">

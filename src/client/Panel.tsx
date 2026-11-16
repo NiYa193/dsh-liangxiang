@@ -11,7 +11,8 @@ import { liangziPolicyForVersion, LIANGZI_POLICY_VERSION } from '../domain/index
  * Presentational only (no hooks); the container wires state and callbacks.
  */
 import type { CSSProperties, KeyboardEvent, PointerEvent, ReactElement, RefObject } from 'react'
-import { LIANG_POSITION_DECIMALS, VOTE_COUNT_MAX, formatCompactCount, formatIncenseShare, formatRatioPercents, type LocalEpithet, type LocalIncenseStats, type VoteType } from '../domain/index.ts'
+import { DialogCloseButton } from './DialogCloseButton.tsx'
+import { LIANG_POSITION_DECIMALS, VOTE_COUNT_MAX, formatIncenseShare, formatRatioPercents, type LocalEpithet, type LocalIncenseStats, type VoteType } from '../domain/index.ts'
 import {
   ABSURD_CLAIM_NOTICE,
   ACCOUNTING_UNAVAILABLE_HINT,
@@ -27,8 +28,6 @@ import {
   LIANGCI_ENTRY_HINT,
   LIANGCI_ENTRY_LABEL,
   MARKET_TITLE,
-  NEXT_INCENSE_LABEL,
-  NEXT_INCENSE_UNIT,
   NO_INCENSE_REASON,
   OFFLINE_REASON,
   PANEL_TITLE,
@@ -92,7 +91,7 @@ import { QqGroupCard } from './QqGroupCard.tsx'
 import { ReleaseNotesDialog } from './ReleaseNotesDialog.tsx'
 import { MAIN_PANEL_THEME_CSS, mainColor } from './main-panel-theme.ts'
 import { MainPanelPond } from './MainPanelPond.tsx'
-import { PersonalIncenseCaption, PERSONAL_INCENSE_UNIT_STYLE, type PersonalIncenseCaptionState } from './PersonalIncenseCaption.tsx'
+import { PersonalIncenseCaption, type PersonalIncenseCaptionState } from './PersonalIncenseCaption.tsx'
 import { formatMainIncense } from './main-panel-presentation.ts'
 
 const versionSuffixAt = PLUGIN_VERSION.search(/[-+]/)
@@ -310,8 +309,8 @@ const positionFactStyle: CSSProperties = {
 }
 
 /**
- * Personal flanks overlay the core; they never take in-flow width. Otherwise
- * 「今日凝香」(wider copy) vs 「下一炷」 pulls `space-between` off-center and
+ * Personal flanks overlay the core; they never take in-flow width.
+ * Different digit widths must never pull `space-between` off-center, otherwise
  * the 梁子, ring, and incense dots drift sideways.
  */
 const FLANK_WIDTH = 52
@@ -347,25 +346,6 @@ const flankStyle: CSSProperties = {
   overflow: 'visible',
   whiteSpace: 'nowrap',
   pointerEvents: 'auto',
-}
-
-const flankCaptionStyle: CSSProperties = {
-  fontSize: '10px',
-  lineHeight: '14px',
-  color: color.textSecondary,
-}
-
-/** Shared by 今日凝香 and 下一炷 so the two numbers are one voice. */
-const flankValueStyle: CSSProperties = {
-  ...numericStyle,
-  fontSize: '17px',
-  fontWeight: 700,
-  color: mainColor.deep,
-  lineHeight: '20px',
-  display: 'flex',
-  alignItems: 'baseline',
-  justifyContent: 'center',
-  gap: '1px',
 }
 
 const voteRowStyle: CSSProperties = {
@@ -424,7 +404,7 @@ const PANEL_CSS = `${MAIN_PANEL_THEME_CSS}
     radial-gradient(ellipse at 50% 50%, rgba(198, 232, 255, 0.55), transparent 62%);mix-blend-mode:screen;animation:@Ldump-sheet 420ms ease-out both;}[data-~region="vote"][data-dump-burst="down"]::after{background:linear-gradient(100deg, transparent 30%, rgba(230, 246, 255, 0.9) 48%, rgba(110, 180, 255, 0.55) 50%, rgba(230, 246, 255, 0.9) 52%, transparent 70%),
     radial-gradient(ellipse at 50% 50%, rgba(180, 220, 255, 0.55), transparent 62%);}@keyframes @Lvote-quake{0%{transform:translate(0, 0) rotate(0deg);}25%{transform:translate(calc(var(--charge) * -3.6px), calc(var(--charge) * 2.4px)) rotate(calc(var(--charge) * -1.4deg));}50%{transform:translate(calc(var(--charge) * 3.2px), calc(var(--charge) * -2.2px)) rotate(calc(var(--charge) * 1.1deg));}75%{transform:translate(calc(var(--charge) * -2.6px), calc(var(--charge) * -1.8px)) rotate(calc(var(--charge) * 0.9deg));}100%{transform:translate(0, 0) rotate(0deg);}}@keyframes @Lvote-bolt{0%{opacity:0.05;transform:translateY(8%) scaleY(0.86);}50%{opacity:calc(0.55 + (var(--charge) * 0.45));transform:translateY(-4%) scaleY(1.12);}100%{opacity:0.12;transform:translateY(6%) scaleY(0.9);}}@keyframes @Ldump-row{0%{filter:brightness(2.2);transform:scale(1.03);}100%{filter:brightness(1);transform:scale(1);}}@keyframes @Ldump-sheet{0%{opacity:1;}100%{opacity:0;}}@keyframes @Lpanel-enter{from{opacity:0.8;}to{opacity:1;}}@keyframes @Lposition-pop{0%{transform:translateY(6px) scale(0.92);opacity:0.35;}40%{transform:translateY(-2px) scale(1.08);opacity:1;filter:brightness(1.7);}100%{transform:translateY(0) scale(1);opacity:1;}}@keyframes @Lbroadcast-marquee{from{transform:translateX(0);}to{transform:translateX(-50%);}}[data-~ritual]{position:relative;display:inline-flex;align-items:center;gap:3px;border:none;background:${color.bgSubtle};padding:3px 6px;margin:0;border-radius:9px;cursor:pointer;font-family:inherit;font-size:12px;line-height:16px;letter-spacing:0.2px;color:${color.textSecondary};box-shadow:inset 0 0 0 1px ${color.border};transform:translateY(0);transition:color 60ms ease, background-color 60ms ease, box-shadow 60ms ease, transform 60ms ease;}[data-~ritual]:hover:not(:disabled),
 [data-~ritual]:focus-visible{color:${color.textPrimary};background:${color.bgLayer};box-shadow:inset 0 0 0 1px ${color.brand}, 0 4px 10px rgba(0, 0, 0, 0.12);transform:translateY(-1px);}[data-~ritual]:focus-visible:not([data-~ritual-resting]):not([data-~hint-suppressed]){z-index:1;}[data-~ritual]:hover:not(:disabled):not([data-~ritual-resting]):not([data-~hint-suppressed]){z-index:2;}[data-~market-entry]{--@Lritual-rest-color:${color.ritualEmberText};--@Lritual-rest-background:color-mix(in srgb, ${color.ritualEmber} 7%, ${color.bgLayer});--@Lritual-rest-shadow:inset 0 0 0 1px color-mix(in srgb, ${color.ritualEmber} 28%, ${color.border});width:78px;box-sizing:border-box;justify-content:center;padding:3px 5px;font-weight:700;color:var(--@Lritual-rest-color);background:var(--@Lritual-rest-background);box-shadow:var(--@Lritual-rest-shadow);}[data-~market-entry] > svg{width:20px;height:16px;flex-shrink:0;}[data-~utility-slot][data-~compact] [data-~utility-trigger],
-[data-~utility-slot][data-~compact] [data-~liangci-entry]{width:37px;box-sizing:border-box;justify-content:center;gap:3px;padding:3px 4px;letter-spacing:0;font-weight:700;}[data-~utility-drawer]{animation:@Lpanel-enter 120ms cubic-bezier(.2,.8,.2,1) both;}[data-~utility-action]{min-width:0;min-height:48px;height:48px;display:grid;grid-template-columns:20px minmax(0, 1fr);grid-template-rows:auto auto;align-items:center;column-gap:6px;padding:6px;border:1px solid ${color.border};border-radius:9px;background:${color.bgSubtle};color:${color.textPrimary};font:inherit;text-align:left;cursor:pointer;}[data-~utility-action] > svg{grid-row:1 / 3;color:${color.ritualEmber};}[data-~utility-action="reconcile"]{height:auto;}[data-~utility-action] > strong,
+[data-~utility-slot][data-~compact] [data-~liangci-entry]{width:37px;box-sizing:border-box;justify-content:center;gap:3px;padding:3px 4px;letter-spacing:0;font-weight:700;}[data-~utility-drawer]{animation:@Lpanel-enter 120ms cubic-bezier(.2,.8,.2,1) both;}[data-~utility-action]{box-sizing:border-box;min-width:0;min-height:48px;height:48px;display:grid;grid-template-columns:20px minmax(0, 1fr);grid-template-rows:auto auto;align-items:center;column-gap:6px;padding:6px;border:1px solid ${color.border};border-radius:9px;background:${color.bgSubtle};color:${color.textPrimary};font:inherit;line-height:14px;text-align:left;cursor:pointer;}[data-~utility-action] > svg{grid-row:1 / 3;color:${color.ritualEmber};}[data-~utility-action="reconcile"]{height:auto;}[data-~utility-action] > strong,
 [data-~utility-action] > span:not([data-~version-label]){min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}.@Lutility-mini-candle{transform-box:fill-box;transform-origin:center;transition:transform 150ms ease;}[data-~market-entry]:is(:hover, :focus-visible) .@Lutility-mini-candle:nth-of-type(even){transform:translateY(-1px);}[data-~market-entry][data-motion="false"] .@Lutility-mini-candle{transform:none;transition:none;}[data-~version-label]{grid-column:2;grid-row:1 / 3;display:flex;flex-direction:column;align-items:flex-start;justify-content:center;gap:3px;min-width:0;text-align:left;line-height:1.3;white-space:nowrap;}[data-~version-label] strong{font-size:11px;}[data-~version-label] > span{font-size:10px;color:${color.textSecondary};}[data-~utility-action]:hover:not(:disabled),
 [data-~utility-action]:focus-visible{border-color:${color.brand};background:color-mix(in srgb, ${color.brand} 5%, ${color.bgLayer});}[data-~utility-action="day-end"][aria-pressed="true"]{border-color:color-mix(in srgb, ${color.ritualGold} 55%, ${color.border});background:color-mix(in srgb, ${color.ritualGold} 9%, ${color.bgLayer});}[data-~day-end-hint]{position:absolute;right:0;bottom:calc(100% + 6px);z-index:4;width:max-content;max-width:min(200px, calc(100vw - 32px));box-sizing:border-box;padding:8px 10px;border-radius:9px;border:1px solid ${color.border};background:${color.bgLayer};box-shadow:0 6px 16px rgba(0, 0, 0, 0.16);color:${color.textPrimary};font-size:11px;line-height:1.5;text-align:left;white-space:normal;visibility:hidden;opacity:0;transform:translateY(3px);pointer-events:none;transition:opacity 60ms ease, transform 60ms ease;}[data-~day-end-control]:hover [data-~day-end-hint],
 [data-~utility-action="day-end"]:focus-visible + [data-~day-end-hint]{visibility:visible;opacity:1;transform:translateY(0);}[data-~day-end-summary]{display:block;}[data-~day-end-direction]{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:6px;padding-top:6px;border-top:1px solid ${color.border};color:${color.textSecondary};white-space:nowrap;}[data-~day-end-direction] strong{color:${color.ritualEmberText};font-weight:600;}[data-~ritual] [data-~hint]{position:absolute;right:0;bottom:calc(100% + 6px);z-index:2;padding:5px 8px;border-radius:9px;border:1px solid ${color.border};background:${color.bgLayer};box-shadow:0 6px 16px rgba(0, 0, 0, 0.16);color:${color.textPrimary};font-size:11px;letter-spacing:0;line-height:1.35;white-space:nowrap;opacity:0;transform:translateY(4px);pointer-events:none;transition:opacity 40ms ease, transform 40ms ease;transition-delay:0s;}[data-~ritual]:hover:not(:disabled) [data-~hint],
@@ -528,7 +508,6 @@ export function Panel(props: PanelProps): ReactElement {
   // authoritative remaining incense / vote availability stay on `personal`.
   const displayFill = throttle?.fill ?? personal.liangQiFill
   const unknownTokenPolicy = state.activeCase.id === 'connecting' && !state.authorityAvailable
-  const displayTokensToNext = throttle?.tokensToNext ?? personal.tokensToNextIncense
   const streamingActive = state.connection === 'live' && state.streamingActive === true
   const offline = state.connection !== 'live'
   const communityUnavailable = state.authorityMode === 'DEV_STAGING_ONLY' && !state.authorityAvailable
@@ -559,6 +538,13 @@ export function Panel(props: PanelProps): ReactElement {
   const broadcastLine = visibleBroadcast === null
     ? ''
     : `${visibleBroadcast.level === 'emergency' ? '梁相急报' : '梁相广播'}：${visibleBroadcast.message}`
+  // Only confirmed receipts/explicit inspection drive this text. Keep the
+  // two captions permanent and reuse the existing row instead of extra badges.
+  const incenseFeedback = incenseCaption?.view === 'gain'
+    ? `凝香 +${formatMainIncense(incenseCaption.gain)}炷 · 余${formatMainIncense(personal.remainingIncense)}炷`
+    : incenseCaption?.view === 'balance'
+      ? `个人余香 ${formatMainIncense(personal.remainingIncense)} 炷`
+      : ''
   const statusLine = offline
     ? OFFLINE_REASON
     : communityUnavailable
@@ -569,6 +555,8 @@ export function Panel(props: PanelProps): ReactElement {
         ? ABSURD_CLAIM_NOTICE
         : voteFeedback !== ''
           ? voteFeedback
+          : incenseFeedback !== ''
+            ? incenseFeedback
           : broadcastLine !== ''
             ? broadcastLine
             : epithetLine
@@ -601,7 +589,7 @@ export function Panel(props: PanelProps): ReactElement {
   const summary = `当前梁子状态：${LIANGZI_STATE_LABELS[snapshot.liangziState]}`
     + `（${liangziRatioRangeText(snapshot.liangziState, liangziPolicyForVersion(snapshot.liangziPolicyVersion ?? LIANGZI_POLICY_VERSION))}）。`
     + `${LIANG_POSITION_LABEL} ${percents.up}（即${VOTE_UP_NAME} ${percents.up}，${VOTE_DOWN_NAME} ${percents.down}）。`
-    + `今日生成香火 ${earnedExact} 炷，剩余 ${remainingExact} 炷，距下一炷还差 ${toNextExact} 当量（Pro 口径）。`
+    + `今日生成香火 ${earnedExact} 炷，剩余 ${remainingExact} 炷，${unknownTokenPolicy ? '下一炷进度等待社区连接后确认' : `距下一炷还差 ${toNextExact} 当量（Pro 口径）`}。`
     + `${AUTHORITY_MODE_NOTES[state.authorityMode]}。`
 
   return (
@@ -841,12 +829,14 @@ export function Panel(props: PanelProps): ReactElement {
         and are therefore always the panel's horizontal center. Personal
         numbers overlay left/right and cannot shove that column.
 
-          今日凝香 N 炷   [香火环 + 梁子]   下一炷 X 当量
+          今日凝香 N 炷   [香火环 + 梁子]   个人余香 M 炷
                           梁位 83.021952% → 梁祖
       */}
       <div data-liangxiang-region="core" style={coreStyle}>
         <MainPanelPond remainingIncense={personal.remainingIncense} reducedMotion={reducedMotion}
           streamingActive={streamingActive}
+          condensedIncense={incenseCaption?.view === 'gain' ? incenseCaption.gain : 0}
+          settlementSequence={incenseCaption?.sequence ?? 0}
           active={!utilityOpen && !welcomeVisible && !releaseNotesVisible}
           {...(pondRef === undefined ? {} : { pondRef })} />
         <div data-liangxiang-core-anchor="" style={coreAnchorStyle}>
@@ -856,6 +846,7 @@ export function Panel(props: PanelProps): ReactElement {
             condensedIncense={0}
             streamingActive={streamingActive && !utilityOpen && !welcomeVisible && !releaseNotesVisible}
             fillOverride={displayFill}
+            progressKnown={!unknownTokenPolicy}
 
           >
             <button type="button" data-liangxiang-inspect-incense="" aria-label="轻拍梁子，查看个人余香"
@@ -927,18 +918,10 @@ export function Panel(props: PanelProps): ReactElement {
         </div>
         <div
           style={{ ...flankStyle, right: '-5px', zIndex: 5 }}
-          data-liangxiang-personal="next-incense"
-          aria-label={unknownTokenPolicy ? '下一炷，等待社区连接后确认' : `${NEXT_INCENSE_LABEL} ${toNextExact} ${NEXT_INCENSE_UNIT}`}
+          data-liangxiang-personal="available"
         >
-          <span style={flankCaptionStyle}>{NEXT_INCENSE_LABEL}</span>
-          <span style={flankValueStyle}>
-            <span
-              data-liangxiang-compact="next-incense"
-            >
-              {unknownTokenPolicy ? '--' : formatCompactCount(displayTokensToNext, 0)}
-            </span>
-            <span data-liangxiang-personal-unit="" style={PERSONAL_INCENSE_UNIT_STYLE}>量</span>
-          </span>
+          <PersonalIncenseCaption kind="available" earnedIncenseToday={earnedToday} remainingIncense={personal.remainingIncense}
+            reducedMotion={reducedMotion} {...(incenseCaption === undefined ? {} : { caption: incenseCaption })} />
         </div>
       </div>
 
@@ -953,7 +936,7 @@ export function Panel(props: PanelProps): ReactElement {
           data-liangxiang-vote="up"
           disabled={authorityUnavailable}
           aria-disabled={votingDisabled}
-          title={votingDisabled ? disabledReason : `${VOTE_UP_NAME}一炷香，长按倾炉；右键设定时默认夯`}
+          aria-description={votingDisabled ? disabledReason : `${VOTE_UP_NAME}一炷香，长按倾炉；右键设定时默认夯`}
           data-charging={chargeVoteType === 'up' ? '' : undefined}
           data-armed={chargeVoteType === 'up' && charge >= DUMP_ARMED_CHARGE ? '' : undefined}
           onContextMenu={(event) => { event.preventDefault(); onVotePointerCancel(); onDayEndDirection('up') }}
@@ -1001,7 +984,7 @@ export function Panel(props: PanelProps): ReactElement {
           data-liangxiang-vote="down"
           disabled={authorityUnavailable}
           aria-disabled={votingDisabled}
-          title={votingDisabled ? disabledReason : `${VOTE_DOWN_NAME}一炷香，长按倾炉；右键设定时默认拉`}
+          aria-description={votingDisabled ? disabledReason : `${VOTE_DOWN_NAME}一炷香，长按倾炉；右键设定时默认拉`}
           data-charging={chargeVoteType === 'down' ? '' : undefined}
           data-armed={chargeVoteType === 'down' && charge >= DUMP_ARMED_CHARGE ? '' : undefined}
           onContextMenu={(event) => { event.preventDefault(); onVotePointerCancel(); onDayEndDirection('down') }}
@@ -1182,6 +1165,10 @@ export function Panel(props: PanelProps): ReactElement {
             />
             {localEpithet.stance}
           </span>
+        ) : statusLine === incenseFeedback && incenseCaption?.view === 'gain' ? (
+          <span key={incenseCaption.sequence} data-liangxiang-condensation-receipt=""
+            style={{ display: 'inline-block', color: mainColor.deep, fontWeight: 700,
+              animation: reducedMotion ? undefined : 'liangxiang-receipt-arrive 1.5s ease both' }}>{statusLine}</span>
         ) : statusLine}
       </div>
 
@@ -1313,7 +1300,7 @@ export function Panel(props: PanelProps): ReactElement {
                   bottom: 'calc(100% + 6px)',
                   zIndex: 3,
                   width: `${UTILITY_DRAWER_WIDTH}px`,
-                  height: onOpenMarket ? '180px' : '228px',
+                  height: onOpenMarket ? '172px' : '220px',
                   boxSizing: 'border-box',
                   padding: '10px',
                   borderRadius: '12px',
@@ -1322,10 +1309,9 @@ export function Panel(props: PanelProps): ReactElement {
                   boxShadow: '0 12px 28px rgba(0, 0, 0, 0.2)',
                 }}
               >
-                <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', marginBottom: '8px' }}>
+                <div data-liangxiang-utility-header="" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', height: '20px', marginBottom: '6px' }}>
                   <strong style={{ fontSize: '12px', letterSpacing: '1px', color: color.textPrimary }}>{UTILITY_LABEL}</strong>
-                  <button type="button" aria-label="关闭案牍" onClick={() => onUtilityClose(true)}
-                    style={{ border: 0, background: 'none', color: mainColor.sub, padding: '1px 4px', cursor: 'pointer', fontSize: '14px' }}>×</button>
+                  <DialogCloseButton compact label="关闭案牍" data-liangxiang-utility-close="" onClose={() => onUtilityClose(true)} />
                 </div>
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px' }}>
                   <button
@@ -1338,7 +1324,7 @@ export function Panel(props: PanelProps): ReactElement {
                     <strong style={{ fontSize: '11px' }}>{UTILITY_HOME_LABEL}</strong>
                     <span style={{ fontSize: '10px', color: color.textSecondary }}>liang.today</span>
                   </button>
-                  <div data-liangxiang-day-end-control="" style={{ position: 'relative', minWidth: 0 }}>
+                  <div data-liangxiang-day-end-control="" style={{ position: 'relative', minWidth: 0, height: '48px' }}>
                     <button
                       type="button"
                       data-liangxiang-utility-action="day-end"
@@ -1407,8 +1393,8 @@ export function Panel(props: PanelProps): ReactElement {
                   </span>
                 </button>}
                 <button type="button" data-liangxiang-utility-action="reconcile" disabled={offline} onClick={onReconcileAsk}
-                  style={{ display: 'block', width: '100%', boxSizing: 'border-box', minHeight: 0, marginTop: '6px', border: 0,
-                    background: 'none', color: mainColor.sub, padding: '4px 0 2px', font: `10px ${font.family}`, lineHeight: 1.5, cursor: 'pointer' }}>
+                  style={{ display: 'block', width: '100%', boxSizing: 'border-box', minHeight: 0, marginTop: '4px', border: 0,
+                    background: 'none', color: mainColor.sub, padding: '2px 0 0', font: `10px ${font.family}`, lineHeight: 1.4, cursor: 'pointer' }}>
                   显示异常？ · {UTILITY_RECONCILE_LABEL}
                 </button>
                 {reconcilePending && (

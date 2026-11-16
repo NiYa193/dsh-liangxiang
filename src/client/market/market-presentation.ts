@@ -1,5 +1,6 @@
 import type { MarketBatch, MarketBatchId } from '../../shared/market-v1.ts'
-import { marketTime } from './chart-model.ts'
+import { marketRatioLabel, marketTime, pointRatio, sideLabel } from './chart-model.ts'
+import type { MarketPoint } from '../../shared/market-v1.ts'
 
 const NAMES = ['早盘', '午盘', '晚盘'] as const
 const STATUS: Record<MarketBatch['status'], string> = {
@@ -18,6 +19,29 @@ export function marketPoolReport(batch: MarketBatch): string {
   const head = `${marketBatchName(batch.batch)}香池${formatMarketIncense(total)}炷`
   return total === 0n ? `${head}\n还没有投入，等香火落池～` : head + ([['多', batch.long_incense], ['空', batch.short_incense]] as const)
     .map(([side, count]) => `\n${side}${formatMarketIncense(count)}炷 · ${Number(BigInt(count) * 10000n / total) / 100}%`).join('')
+}
+
+/** Conditional pool share, not a quote or a promise; the server allocates remainders. */
+export function marketWinningReturn(batch: MarketBatch): bigint | null {
+  const position = batch.position
+  if (!position) return null
+  const own = BigInt(position.side === 'long' ? batch.long_incense : batch.short_incense)
+  const other = BigInt(position.side === 'long' ? batch.short_incense : batch.long_incense)
+  const amount = BigInt(position.amount)
+  if (own < amount) return null
+  return amount + amount * other / own
+}
+
+/** Three short factual lines for an explicit batch selection. */
+export function marketBatchSelectionReport(batch: MarketBatch, point: MarketPoint | null): string {
+  if (!batch.position) return marketPoolReport(batch)
+  const position = batch.position, name = marketBatchName(batch.batch)
+  const head = `${name} · ${sideLabel(position.side)}${formatMarketIncense(position.amount)}炷 · 梁位${marketRatioLabel(pointRatio(point))}`
+  const pool = `香池${formatMarketIncense(BigInt(batch.long_incense) + BigInt(batch.short_incense))}炷 · 多${formatMarketIncense(batch.long_incense)} / 空${formatMarketIncense(batch.short_incense)}`
+  if (position.payout !== null) return `${head}\n${pool}\n已返还${formatMarketIncense(position.payout)}炷（含本金）`
+  if (batch.result === 'void' || batch.result === 'draw') return `${head}\n${pool}\n本盘退回本金，到账以回执为准`
+  const amount = marketWinningReturn(batch)
+  return `${head}\n${pool}\n${amount === null ? '香池核对中，暂不估算' : `若获胜约返${formatMarketIncense(amount)}炷（含本），约赚${formatMarketIncense(amount - BigInt(position.amount))}炷`}`
 }
 
 /** Presentation only: truncate magnitude without rounding spendable money up. */

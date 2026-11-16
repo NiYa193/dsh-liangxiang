@@ -2,9 +2,9 @@ import { marketClass } from './market-motion-style.ts'
 import { memo, useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactElement } from 'react'
 import { MARKET_CANDLE_INTERVAL_MS, type MarketCandle, type MarketState, type MarketBatchId } from '../../shared/market-v1.ts'
 import { PLUGIN_VERSION } from '../../shared/index.ts'
-import { chartRange, marketRatioLabel, marketTime, marketTooltipPosition, pointRatio } from './chart-model.ts'
+import { chartRange, marketRatioLabel, marketTime, marketTooltipPosition, pointRatio, sideLabel } from './chart-model.ts'
 import { formatMarketIncense, marketBatchName } from './market-presentation.ts'
-import { marketTideGaps, marketTidePath, marketTideSegments } from './tide-model.ts'
+import { marketTideGaps, marketTidePath, marketTideSampleAt, marketTideSegments } from './tide-model.ts'
 import { marketDepthBands } from './pond-model.ts'
 import { createBusinessDateProvider } from '../../shared/business-date.ts'
 import { marketDayDomain, marketTimeWindow } from './time-window.ts'
@@ -25,7 +25,7 @@ const MODE_KEY = 'liangxiang.market.chart-mode.v1'
 
 interface ChartGeometry { width: number, bottom: number }
 interface ChartViewport { scope: string, from: number, until: number }
-type ChartPointer = Pick<PointerEvent<SVGSVGElement>, 'currentTarget' | 'clientX' | 'clientY'>
+type ChartPointer = Pick<PointerEvent<SVGSVGElement>, 'currentTarget' | 'clientX' | 'clientY' | 'target'>
 export type MarketChartInteraction = 'mode-candles' | 'mode-tide' | 'zoom-in' | 'zoom-out' | 'pan' | 'inspect' | 'reset'
 const geometry = (width = WIDTH, bottom = HEIGHT - 58): ChartGeometry => ({ width, bottom })
 const midpoint = (candle: MarketCandle, observedAt: number, sourceIntervalMs: number = MARKET_CANDLE_INTERVAL_MS): number => Math.min((candle.at + ('until' in candle ? (candle as MarketDisplayCandle).until : candle.at + sourceIntervalMs)) / 2, observedAt)
@@ -82,7 +82,7 @@ function initialMode(): 'tide' | 'candles' {
 }
 
 export const MarketChart = memo(function MarketChart({ state, candles, animated, selectedBatch, liangziPolicyId, onInteraction, candlesIntervalMs = MARKET_CANDLE_INTERVAL_MS }: {
-  state: MarketState, candles: MarketCandle[], animated: boolean, recent?: boolean, selectedBatch?: MarketBatchId, liangziPolicyId?: string, onInteraction?: (action: MarketChartInteraction, gesture?: boolean, range?: string) => void, onRecentChange?: (recent: boolean) => void, candlesIntervalMs?: number,
+  state: MarketState, candles: MarketCandle[], animated: boolean, recent?: boolean, selectedBatch?: MarketBatchId, liangziPolicyId?: string, onInteraction?: (action: MarketChartInteraction, gesture?: boolean, range?: string, detail?: string) => void, onRecentChange?: (recent: boolean) => void, candlesIntervalMs?: number,
 }): ReactElement {
   const [hover, setHover] = useState<number | null>(null)
   const [pinned, setPinned] = useState<number | null>(null)
@@ -94,6 +94,7 @@ export const MarketChart = memo(function MarketChart({ state, candles, animated,
   const box = useRef<HTMLDivElement>(null)
   const drag = useRef<{ pointer: number, x: number, from: number, until: number, moved: boolean } | null>(null)
   const skipClick = useRef(false)
+  const pressedMarker = useRef<string | null>(null)
   const wheel = useRef<((event: globalThis.WheelEvent) => void) | null>(null)
   const wheelFeedback = useRef<number | null>(null)
   const wheelViewport = useRef<ChartViewport | null>(null)
@@ -156,7 +157,11 @@ export const MarketChart = memo(function MarketChart({ state, candles, animated,
   const selected = visible.find(c => c.at === selectedAt) ?? visible[visible.length - 1]
   const maxVolume = Math.max(1, ...visible.map(c => c.volume))
   const selectedTime = selected ? `${marketTime(selected.at, timezone)}—${marketTime(Math.min(selected.until, observedUntil), timezone)}` : ''
-  const fullSelectedCopy = selected ? `${selectedTime} · 本段上香 ${selected.volume.toLocaleString('zh-CN')} 炷 · 夯 ${selected.confirmed_up.toLocaleString('zh-CN')} · 拉 ${selected.confirmed_down.toLocaleString('zh-CN')}${selected.unknown_volume ? ` · 其中 ${selected.unknown_volume.toLocaleString('zh-CN')} 炷方向明细缺失` : ''}` : '暂时没有官方行情'
+  const candleReport = (candle: MarketDisplayCandle): string => {
+    const pool = market?.batches.find(batch => batch.batch === selectedBatch)
+    return `${marketTime(candle.at, timezone)}—${marketTime(Math.min(candle.until, observedUntil), timezone)} · 梁位${marketRatioLabel(candle.close)}\n上香${formatMarketIncense(candle.volume)}炷 · 夯${formatMarketIncense(candle.confirmed_up)}/拉${formatMarketIncense(candle.confirmed_down)}${candle.unknown_volume ? ` · 明细缺失${formatMarketIncense(candle.unknown_volume)}炷` : ''}${pool ? `\n${marketBatchName(pool.batch)}当前池：多${formatMarketIncense(pool.long_incense)} / 空${formatMarketIncense(pool.short_incense)}` : ''}`
+  }
+  const fullSelectedCopy = selected ? `${selectedTime} · 梁位${marketRatioLabel(selected.close)} · 本段上香 ${selected.volume.toLocaleString('zh-CN')} 炷 · 夯 ${selected.confirmed_up.toLocaleString('zh-CN')} · 拉 ${selected.confirmed_down.toLocaleString('zh-CN')}${selected.unknown_volume ? ` · 其中 ${selected.unknown_volume.toLocaleString('zh-CN')} 炷方向明细缺失` : ''}` : '暂时没有官方行情'
   const readout = special ?? fullSelectedCopy
   const clampWindow = (start: number, span: number): { from: number, until: number } => {
     const width = Math.min(day.until - day.from, Math.max(1_800_000, span))
@@ -203,6 +208,8 @@ export const MarketChart = memo(function MarketChart({ state, candles, animated,
     }, 180)
   }
   const hit = (event: ChartPointer): number | null => {
+    const marker = event.target instanceof Element ? event.target.closest('[data-liangxiang-market-position-marker]') : null
+    if (marker) { setSpecial(marker.getAttribute('aria-label')); return null }
     const bounds = event.currentTarget.getBoundingClientRect()
     const at = from + ((event.clientX - bounds.left) / bounds.width * size.width - LEFT) / plotWidth * (until - from)
     if (at < from || at > until) return null
@@ -250,7 +257,7 @@ export const MarketChart = memo(function MarketChart({ state, candles, animated,
     if (!visible.length) return
     const index = Math.max(0, visible.findIndex(c => c.at === (selectedAt ?? selected?.at)))
     const next = event.key === 'Home' ? 0 : event.key === 'End' ? visible.length - 1 : Math.max(0, Math.min(visible.length - 1, index + (event.key === 'ArrowLeft' ? -1 : 1)))
-    setHover(visible[next]!.at); setPinned(null); setSpecial(null); onInteraction?.('inspect')
+    setHover(visible[next]!.at); setPinned(null); setSpecial(null); onInteraction?.('inspect', false, undefined, candleReport(visible[next]!))
     const bounds = event.currentTarget.getBoundingClientRect()
     setTip({ x: x(midpoint(visible[next]!, observedUntil, candlesIntervalMs)) / size.width * bounds.width, y: 32, width: bounds.width, height: bounds.height, keyboard: true })
   }
@@ -282,12 +289,27 @@ export const MarketChart = memo(function MarketChart({ state, candles, animated,
       <svg viewBox={`0 0 ${size.width} ${size.height}`} role="img" tabIndex={0} data-liangxiang-market-from={from} data-liangxiang-market-until={until} data-liangxiang-market-interval={interval} data-liangxiang-market-source-interval={candlesIntervalMs} data-liangxiang-market-pinned={pinned !== null}
         style={{ width: '100%', height: '100%', display: 'block', overflow: 'hidden', touchAction: 'pan-y', userSelect: 'none', WebkitUserSelect: 'none' }}
         aria-label={`今日梁位${mode === 'tide' ? '潮汐' : 'K线'}，当前 ${marketRatioLabel(current)}${activeBand ? `，${activeBand.label}` : ''}。左右键查看官方行情，加减号或滚轮缩放，拖动平移，0或双击复位。点击暂留读数，鼠标移到其他时点恢复跟随，移出图表回到视窗最新读数；触屏再次点同一点或按Escape解除固定；缺口不连线。${readout}`}
-        onPointerMove={move} onPointerDown={event => { if (event.button !== 0 || drag.current) return; event.preventDefault(); event.currentTarget.focus({ preventScroll: true }); stopWheel(); setTip(null); skipClick.current = false; drag.current = { pointer: event.pointerId, x: event.clientX, from, until, moved: false }; event.currentTarget.setPointerCapture(event.pointerId) }}
+        onPointerMove={move} onPointerDown={event => {
+          if (event.button !== 0 || drag.current) return
+          // Pointer capture retargets a later click to the SVG, so remember
+          // the actual marker before capture; dragging never activates it.
+          pressedMarker.current = event.target instanceof Element ? event.target.closest('[data-liangxiang-market-position-marker]')?.getAttribute('aria-label') ?? null : null
+          event.preventDefault(); event.currentTarget.focus({ preventScroll: true }); stopWheel(); setTip(null); skipClick.current = false
+          drag.current = { pointer: event.pointerId, x: event.clientX, from, until, moved: false }; event.currentTarget.setPointerCapture(event.pointerId)
+        }}
         onPointerUp={event => { if (drag.current?.pointer !== event.pointerId) return; if (drag.current.moved) { skipClick.current = true; onInteraction?.('pan') } drag.current = null; if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId) }}
-        onPointerCancel={event => { if (drag.current?.pointer !== event.pointerId) return; stopWheel(); drag.current = null; skipClick.current = true }}
+        onPointerCancel={event => { if (drag.current?.pointer !== event.pointerId) return; stopWheel(); drag.current = null; pressedMarker.current = null; skipClick.current = true }}
         onLostPointerCapture={event => { if (drag.current?.pointer === event.pointerId) { drag.current = null; skipClick.current = true } }} onDragStart={event => event.preventDefault()}
         onDoubleClick={resetWindow}
-        onClick={event => { if (skipClick.current) { skipClick.current = false; return } if (!showPointerTip(event)) return; const at = hit(event); if (at !== null) { setPinned(old => old === at ? null : at); setHover(at); onInteraction?.('inspect') } }}
+        onClick={event => {
+          const markerText = pressedMarker.current ?? (event.target instanceof Element ? event.target.closest('[data-liangxiang-market-position-marker]')?.getAttribute('aria-label') : null)
+          pressedMarker.current = null
+          if (skipClick.current) { skipClick.current = false; return }
+          if (!showPointerTip(event)) return
+          if (markerText) { setSpecial(markerText); setPinned(null); setHover(null); onInteraction?.('inspect', false, undefined, markerText); return }
+          const at = hit(event)
+          if (at !== null) { setPinned(old => old === at ? null : at); setHover(at); const candle = visible.find(item => item.at === at); if (candle) onInteraction?.('inspect', false, undefined, candleReport(candle)) }
+        }}
         onPointerLeave={event => {
           setTip(null)
           // Touch/pen pointers leave after a tap; retain their deliberate pin.
@@ -325,6 +347,41 @@ export const MarketChart = memo(function MarketChart({ state, candles, animated,
           })}
           {latest && latestInRange && <circle data-liangxiang-market-current-point="" data-at={latest.at} data-ratio={latest.ratio} data-source={latest.source} cx={x(latest.at)} cy={y(latest.ratio)} r="3" fill={GOLD} stroke={PAPER} strokeWidth="1.4" role="img" aria-label={latestLabel}><title>{latestLabel}</title></circle>}
           {selected && (hover !== null || pinned !== null) && <line x1={x(midpoint(selected, observedUntil, candlesIntervalMs))} x2={x(midpoint(selected, observedUntil, candlesIntervalMs))} y1={TOP} y2={layout.bottom} stroke={INK} strokeDasharray="2 3" opacity=".6" />}
+          {(() => {
+          const labels: Array<{ x: number, y: number, width: number }> = []
+          const tide = mode === 'tide' ? marketTideSegments(rawVisible, observedUntil, candlesIntervalMs) : []
+          return market?.batches.map(batch => {
+            const position = batch.position
+            if (!position || position.submitted_at < from || position.submitted_at > until || position.submitted_at > observedUntil) return null
+            // A position has an authoritative time, not an execution price.
+            // Attach it to its recorded candle close / tide sample, never a
+            // fabricated intraminute ratio or a point floating under the line.
+            const records = mode === 'tide' ? rawVisible : visible
+            const endsAt = (c: MarketCandle): number => 'until' in c ? (c as MarketDisplayCandle).until : c.at + candlesIntervalMs
+            const record = records.find(c => position.submitted_at >= c.at && position.submitted_at < endsAt(c))
+              ?? records.find(c => position.submitted_at === observedUntil && c.at <= observedUntil && endsAt(c) >= observedUntil)
+            if (!record || record.close === null) return null
+            const sampled = mode === 'tide' ? tide.map(segment => marketTideSampleAt(segment, position.submitted_at)).find(point => point !== null) : null
+            if (mode === 'tide' && !sampled) return null
+            const chartAt = position.submitted_at, cx = x(chartAt), cy = y(sampled?.ratio ?? record.close)
+            const recordX = mode === 'tide' ? cx : x(midpoint(record, observedUntil, candlesIntervalMs))
+            const label = `${marketBatchName(batch.batch).slice(0, 1)}·${sideLabel(position.side)}${formatMarketIncense(position.amount)}`
+            const width = Math.max(44, label.length * 6.5 + 12), labelX = Math.max(LEFT + 2, Math.min(LEFT + plotWidth - width - 2, cx + 9))
+            const preferredY = cy + (position.side === 'long' ? -22 : 24)
+            const labelY = [0,-21,21,-42,42].map(offset => Math.max(TOP + 14, Math.min(layout.bottom - 8, preferredY + offset)))
+              .find(candidate => labels.every(old => labelX + width + 8 < old.x || labelX > old.x + old.width + 8 || candidate + 7 < old.y - 12 || candidate - 12 > old.y + 7))
+              ?? Math.max(TOP + 14, Math.min(layout.bottom - 8, preferredY))
+            labels.push({ x: labelX, y: labelY, width })
+            const description = `${marketBatchName(batch.batch)} · 最近投入/调整 ${marketTime(position.submitted_at, timezone)}\n做${sideLabel(position.side)}${formatMarketIncense(position.amount)}炷 · ${marketTime(batch.reference_at, timezone)}定梁\n本段收梁位${marketRatioLabel(record.close)}，不是成交价`
+            return <g key={batch.batch} data-liangxiang-market-position-marker={batch.batch} data-at={position.submitted_at} data-chart-at={chartAt} data-ratio={sampled?.ratio ?? record.close} data-record-ratio={record.close} data-side={position.side} role="img" aria-label={description}>
+              {recordX !== cx && <line data-liangxiang-market-position-record-link="" x1={recordX} x2={cx} y1={y(record.close)} y2={cy} stroke={INK} strokeWidth="1.4" />}
+              <polyline data-liangxiang-market-position-leader="" points={`${cx},${cy} ${labelX - 3},${cy} ${labelX - 3},${labelY - 4} ${labelX + 4},${labelY - 4}`} fill="none" stroke={INK} strokeWidth="1" strokeLinecap="round" strokeLinejoin="round" opacity=".7" />
+              <circle data-liangxiang-market-position-anchor="" cx={cx} cy={cy} r="4" fill={INK} stroke={PAPER} strokeWidth="1.6" />
+              <text x={labelX + 4} y={labelY} fill={INK} fontSize="10" fontWeight={batch.batch === selectedBatch ? '700' : '500'} paintOrder="stroke" stroke={PAPER} strokeWidth="3" strokeLinejoin="round">{position.side === 'long' ? '↗ ' : '↘ '}{label}</text>
+              <rect x={labelX} y={labelY - 12} width={width + 8} height="19" fill="transparent" />
+            </g>
+          })
+        })()}
         </g>
         {market?.batches.filter(batch => batch.reference_at >= from && batch.reference_at <= until).map(batch => <text key={batch.batch} x={x(batch.reference_at)} y="15" textAnchor="middle" fill={LIGHT_INK} fontSize="11">{marketBatchName(batch.batch)}{size.width < 560 ? '' : ` · ${marketTime(batch.reference_at, timezone)}定梁`}</text>)}
         <g clipPath="url(#liangxiang-market-volume-clip)">{visible.filter(c => c.volume > 0).map(c => {
@@ -344,7 +401,7 @@ export const MarketChart = memo(function MarketChart({ state, candles, animated,
         {ticks.filter((_tick, index) => size.width >= 500 || index === 0 || index === ticks.length - 1 || index % 2 === 0).map((tick, index, shown) => <g key={tick.at} className={marketClass('time-tick')}><text x={x(tick.at)} y={size.height - 5} textAnchor={index === 0 ? 'start' : index === shown.length - 1 ? 'end' : 'middle'} fill={LIGHT_INK} fontSize="11">{tick.label}</text></g>)}
       </svg>
       {tip && <div className={marketClass('chart-tip')} data-liangxiang-market-point-detail="" role="tooltip" aria-label={readout} style={marketTooltipPosition(tip)}>
-        {special || !selected ? readout : <><b>{selectedTime}</b><span>本段上香{formatMarketIncense(selected.volume)}炷</span><span>夯{formatMarketIncense(selected.confirmed_up)} · 拉{formatMarketIncense(selected.confirmed_down)}</span>{selected.unknown_volume > 0 && <span>方向明细缺失{formatMarketIncense(selected.unknown_volume)}炷</span>}</>}
+        {special ? special.split('\n').map((line, index) => <span key={index}>{line}</span>) : !selected ? readout : <><b>{selectedTime}</b><span>梁位{marketRatioLabel(selected.close)} · 本段上香{formatMarketIncense(selected.volume)}炷</span><span>夯{formatMarketIncense(selected.confirmed_up)} · 拉{formatMarketIncense(selected.confirmed_down)}</span>{selected.unknown_volume > 0 && <span>方向明细缺失{formatMarketIncense(selected.unknown_volume)}炷</span>}</>}
       </div>}
     </div>
     <span className={marketClass('a11y')} aria-live={tip?.keyboard ? 'polite' : 'off'}>{readout}</span>

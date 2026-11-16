@@ -1118,8 +1118,9 @@ test('the fish and clickable footer facts report server values and real pool pro
   await expect(speech).toContainText('香池50炷 · 多30 / 空20')
   await dialog.getByRole('tab', { name: /晚盘/ }).click()
   await expect(speech).toHaveAttribute('data-fish-action', 'batch3')
-  await expect(speech).toContainText('17:00开放 · 22:00定梁')
-  await expect(speech).toContainText('香池0炷 · 多0 / 空0')
+  await expect(speech).toContainText('晚盘香池0炷')
+  await expect(speech).toContainText('还没有投入')
+  await expect(speech).not.toContainText('若获胜')
   await pool.click()
   await expect(speech).toHaveAttribute('data-fish-action', 'pool')
   await expect(speech).toContainText('晚盘香池0炷')
@@ -1131,6 +1132,61 @@ test('the fish and clickable footer facts report server values and real pool pro
   expect(positionRequests).toBe(0)
   await expect(dialog.locator('[data-liangxiang-market-available]')).toHaveText('90')
   await expect(dialog.locator('[data-liangxiang-market-frozen]')).toHaveText('10')
+})
+
+test('position markers and repeated point or batch clicks report confirmed facts without placing an order', async ({ page }) => {
+  let writes = 0
+  page.on('request', request => { if (new URL(request.url()).pathname === '/liangxiang/api/market/position') writes++ })
+  const dialog = await openMarket(page), speech = dialog.locator('.liangxiang-market-companion-speech')
+  const marker = dialog.locator('[data-liangxiang-market-position-marker="2"]')
+  await expect(marker).toHaveAttribute('data-at', String(DAY + 12 * HOUR))
+  await expect(marker).toHaveAttribute('data-side', 'long')
+  await expect(marker).toHaveAttribute('data-chart-at', String(DAY + 12 * HOUR))
+  await expect(marker).toContainText('午·多10')
+  await dialog.getByRole('button',{name:'潮汐',exact:true}).click()
+  expect(await marker.evaluate(element=>{
+    const circle=element.querySelector('[data-liangxiang-market-position-anchor]')!,x=Number(circle.getAttribute('cx')),y=Number(circle.getAttribute('cy'))
+    return [...element.closest('svg')!.querySelectorAll<SVGPathElement>('path[data-liangxiang-market-tide-segment]')].some(path=>{
+      const end=path.getTotalLength();let low=0,high=end
+      for(let n=0;n<30;n++){const middle=(low+high)/2;if(path.getPointAtLength(middle).x<x)low=middle;else high=middle}
+      const point=path.getPointAtLength((low+high)/2);return Math.abs(point.x-x)<.5&&Math.abs(point.y-y)<.5
+    })
+  })).toBe(true)
+  await dialog.getByRole('button',{name:'K 线',exact:true}).click()
+  await marker.click()
+  const detail = dialog.locator('[data-liangxiang-market-point-detail]')
+  await expect(detail).toContainText('最近投入/调整 12:00')
+  await expect(detail).toContainText('做多10炷')
+  await expect(detail).toContainText('不是成交价')
+  await expect(speech).toContainText('做多10炷')
+  const chart = dialog.locator('svg[data-liangxiang-market-from]'), bounds = await chart.boundingBox()
+  if (!bounds) throw new Error('missing market plot')
+  // Inspect ordinary candles away from the separate noon position label.
+  // A click on that label correctly selects the position, not the candle behind it.
+  for (const fraction of [.18, .28]) {
+    await chart.click({ position: { x: bounds.width * fraction, y: bounds.height * .35 } })
+    await expect(detail).toContainText('梁位')
+    await expect(detail).toContainText('本段上香')
+    await expect(detail).toContainText('夯')
+    await expect(detail).toContainText('拉')
+    await expect(speech).toContainText('梁位')
+    await expect(speech).toContainText('午盘当前池：多30 / 空20')
+  }
+  await dialog.getByRole('tab', { name: /午盘/ }).click()
+  await expect(speech).toContainText('若获胜约返16炷（含本），约赚6炷')
+  const updated = fixture()
+  updated.server_time += 1000
+  updated.market!.batches[1]!.long_incense = 40
+  await page.evaluate(state => window.__liangxiangMarketFrame?.(state), updated)
+  await dialog.getByRole('tab', { name: /午盘/ }).click()
+  await expect(speech).toContainText('若获胜约返15炷（含本），约赚5炷')
+  await dialog.getByRole('tab', { name: /晚盘/ }).click()
+  await expect(speech).toContainText('晚盘香池0炷')
+  await expect(speech).not.toContainText('约赚')
+  await dialog.getByRole('button', { name: '潮汐', exact: true }).click()
+  await expect(marker).toBeVisible()
+  expect(writes).toBe(0)
+  await expect(dialog.locator('[data-liangxiang-market-available]')).toHaveText('90')
 })
 
 test('first loading swims two loops, keeps one fish and returns without blocking the ready market', async ({ page }) => {

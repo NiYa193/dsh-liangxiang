@@ -5,15 +5,15 @@
  * test deliberately fails when a version bump forgets to refresh this copy.
  * This is cosmetic localStorage only and never participates in authority.
  */
-export const RELEASE_NOTES_VERSION = '2.0.1-alpha.15'
+export const RELEASE_NOTES_VERSION = '2.0.1-alpha.19'
 export const RELEASE_NOTES_DISPLAY_VERSION = RELEASE_NOTES_VERSION.split('-')[0]!
 export const RELEASE_NOTES_TITLE = `梁相${RELEASE_NOTES_DISPLAY_VERSION}更新介绍`
 export const RELEASE_NOTES_SLOGAN = '社区起浪，行情跟上。'
 export const RELEASE_NOTES_HIGHLIGHTS = [
-  { icon: 'market', title: '行情更清楚', copy: '三盘香池一起看，重连后走势自动跟上。' },
-  { icon: 'waves', title: '重连更省心', copy: '打开失败，稍后自动再试。' },
+  { icon: 'market', title: '行情更清楚', copy: '三盘香池、投入点一起看，轻点听大肥鱼报预期返还。' },
+  { icon: 'waves', title: '重连更省心', copy: '网络恢复，行情自动跟上；打开失败，稍后自动再试。' },
   { icon: 'waves', title: '水景更完整', copy: '源码安装，梁子和水草加载更稳。' },
-  { icon: 'waves', title: '凝香更灵动', copy: '水草冒泡，上香后余香一眼可见。' },
+  { icon: 'waves', title: '凝香更灵动', copy: '今日凝香、个人余香左右常驻，水草冒泡报到账。' },
 ] as const
 export const RELEASE_NOTES_ITEMS = RELEASE_NOTES_HIGHLIGHTS.map(item => `${item.title}　${item.copy}`)
 export const RELEASE_NOTES_GROUP_NAME = '梁相上香QQ群'
