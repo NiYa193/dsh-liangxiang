@@ -217,9 +217,9 @@ export const MarketChart = memo(function MarketChart({ state, candles, animated,
     const gap = gaps.find(g => at >= g.from && at < g.until)
     if (gap || !rawVisible.some(c => at >= c.at && at < c.at + candlesIntervalMs)) { setSpecial(`${marketTime(at, timezone)} · 这段未记录，走势不连线`); return null }
     setSpecial(null)
-    let nearest = visible[0]
-    for (const candle of visible) if (!nearest || Math.abs(midpoint(candle, observedUntil, candlesIntervalMs) - at) < Math.abs(midpoint(nearest, observedUntil, candlesIntervalMs) - at)) nearest = candle
-    return nearest?.at ?? null
+    // Adjacent bars can have different durations at a gap or at the live edge.
+    // Hit-test their actual intervals so a short neighbouring bar cannot steal a click.
+    return visible.find(candle => at >= candle.at && at < candle.until)?.at ?? null
   }
   const clearInspection = (): void => { setPinned(null); setHover(null); setSpecial(null); setTip(null) }
   const showPointerTip = (event: ChartPointer): boolean => {
@@ -372,13 +372,15 @@ export const MarketChart = memo(function MarketChart({ state, candles, animated,
               .find(candidate => labels.every(old => labelX + width + 8 < old.x || labelX > old.x + old.width + 8 || candidate + 7 < old.y - 12 || candidate - 12 > old.y + 7))
               ?? Math.max(TOP + 14, Math.min(layout.bottom - 8, preferredY))
             labels.push({ x: labelX, y: labelY, width })
-            const description = `${marketBatchName(batch.batch)} · 最近投入/调整 ${marketTime(position.submitted_at, timezone)}\n做${sideLabel(position.side)}${formatMarketIncense(position.amount)}炷 · ${marketTime(batch.reference_at, timezone)}定梁\n本段收梁位${marketRatioLabel(record.close)}，不是成交价`
+            const markerColor = position.side === 'long' ? VERMILION : SLATE
+            const description = `${marketBatchName(batch.batch)} · 最近投入/调整 ${marketTime(position.submitted_at, timezone)}\n做${sideLabel(position.side)}${formatMarketIncense(position.amount)}炷 · ${marketTime(batch.reference_at, timezone)}定梁\n本段收梁位${marketRatioLabel(record.close)}，不是成交价\n${marketBatchName(batch.batch)}当前池：多${formatMarketIncense(batch.long_incense)} / 空${formatMarketIncense(batch.short_incense)}`
             return <g key={batch.batch} data-liangxiang-market-position-marker={batch.batch} data-at={position.submitted_at} data-chart-at={chartAt} data-ratio={sampled?.ratio ?? record.close} data-record-ratio={record.close} data-side={position.side} role="img" aria-label={description}>
-              {recordX !== cx && <line data-liangxiang-market-position-record-link="" x1={recordX} x2={cx} y1={y(record.close)} y2={cy} stroke={INK} strokeWidth="1.4" />}
-              <polyline data-liangxiang-market-position-leader="" points={`${cx},${cy} ${labelX - 3},${cy} ${labelX - 3},${labelY - 4} ${labelX + 4},${labelY - 4}`} fill="none" stroke={INK} strokeWidth="1" strokeLinecap="round" strokeLinejoin="round" opacity=".7" />
-              <circle data-liangxiang-market-position-anchor="" cx={cx} cy={cy} r="4" fill={INK} stroke={PAPER} strokeWidth="1.6" />
+              {recordX !== cx && <line data-liangxiang-market-position-record-link="" x1={recordX} x2={cx} y1={y(record.close)} y2={cy} stroke={markerColor} strokeWidth="1.4" />}
+              <polyline data-liangxiang-market-position-leader="" points={`${cx},${cy} ${labelX - 3},${cy} ${labelX - 3},${labelY - 4} ${labelX + 4},${labelY - 4}`} fill="none" stroke={markerColor} strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+              <circle cx={cx} cy={cy} r="9" fill="transparent" />
+              <circle data-liangxiang-market-position-anchor="" cx={cx} cy={cy} r={batch.batch === selectedBatch ? 5 : 4} fill={markerColor} stroke={PAPER} strokeWidth="2" />
               <text x={labelX + 4} y={labelY} fill={INK} fontSize="10" fontWeight={batch.batch === selectedBatch ? '700' : '500'} paintOrder="stroke" stroke={PAPER} strokeWidth="3" strokeLinejoin="round">{position.side === 'long' ? '↗ ' : '↘ '}{label}</text>
-              <rect x={labelX} y={labelY - 12} width={width + 8} height="19" fill="transparent" />
+              <rect x={labelX} y={labelY - 16} width={width + 8} height="28" fill="transparent" />
             </g>
           })
         })()}

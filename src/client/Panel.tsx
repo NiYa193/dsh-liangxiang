@@ -1,3 +1,6 @@
+import { DAILY_VOTE_FULL } from '../shared/incense-quota.ts'
+import { DEFAULT_INCENSE_SCHEDULE, type IncenseSchedule } from '../shared/day-end.ts'
+import { TimedIncenseSettings } from './TimedIncenseSettings.tsx'
 import { liangziPolicyForVersion, LIANGZI_POLICY_VERSION } from '../domain/index.ts'
 /**
  * The expanded 梁相 panel — exactly four visual regions (frozen UI contract):
@@ -130,6 +133,7 @@ export interface PanelProps {
   /** Presentation-only tweened counts from the container. */ 
   displayTotalIncense?: number
   displayUniqueVoters?: number
+  onDayEndConfigure?: (schedule: IncenseSchedule) => Promise<boolean>
   onDayEndToggle?: () => void
   onDayEndDirection?: (voteType: VoteType) => void
   dayEndPending?: boolean
@@ -521,13 +525,16 @@ export function Panel(props: PanelProps): ReactElement {
     : state.authorityReason === WALLET_CLIENT_UPGRADE_HINT
       ? WALLET_CLIENT_UPGRADE_HINT
       : `无法连接天庭：${state.authorityReason}`
+  const plan = state.dayEnd?.schedule ?? (state.dayEnd?.enabled ? undefined : DEFAULT_INCENSE_SCHEDULE)
+  const scheduleCopy = plan ? `每 ${plan.intervalMinutes} 分钟，最多 ${plan.amount} 炷` : '满 500 炷后每 10 分钟上香，23:59 收尾'
   const outOfIncense = personal.remainingIncense <= 0
-  const votingDisabled = outOfIncense || authorityUnavailable
+  const dailyFull = state.quota?.vote_remaining === 0
+  const votingDisabled = outOfIncense || authorityUnavailable || dailyFull
   const disabledReason = offline
     ? OFFLINE_REASON
     : communityUnavailable
       ? communityUnavailableReason
-    : outOfIncense
+    : dailyFull ? DAILY_VOTE_FULL : outOfIncense
       ? NO_INCENSE_REASON
       : ''
   const absurdNotice = state.accountingNotice === 'claim_capped_absurd'
@@ -557,9 +564,10 @@ export function Panel(props: PanelProps): ReactElement {
           ? voteFeedback
           : incenseFeedback !== ''
             ? incenseFeedback
-          : broadcastLine !== ''
-            ? broadcastLine
-            : epithetLine
+          : broadcastLine !== '' ? broadcastLine
+          : dailyFull ? (state.quota?.mint_remaining === 0 ? '今日上香、凝香均已满' : DAILY_VOTE_FULL)
+          : state.quota?.mint_remaining === 0 ? '今日凝香已满，余香可照常使用'
+          : epithetLine
   const showingEpithet = statusLine === epithetLine && epithetLine !== '' && localEpithet !== null
   const showingBroadcast = statusLine === broadcastLine && broadcastLine !== ''
   const scrollingBroadcast = showingBroadcast
@@ -829,7 +837,7 @@ export function Panel(props: PanelProps): ReactElement {
         and are therefore always the panel's horizontal center. Personal
         numbers overlay left/right and cannot shove that column.
 
-          今日凝香 N 炷   [香火环 + 梁子]   个人余香 M 炷
+          个人余香 M 炷   [香火环 + 梁子]   今日凝香 N 炷
                           梁位 83.021952% → 梁祖
       */}
       <div data-liangxiang-region="core" style={coreStyle}>
@@ -912,15 +920,15 @@ export function Panel(props: PanelProps): ReactElement {
                   {LIANGZI_STATE_LABELS[snapshot.liangziState]}
                 </span>
               </span>
-        <div style={{ ...flankStyle, left: '-5px', zIndex: 5 }} data-liangxiang-personal="incense">
-          <PersonalIncenseCaption earnedIncenseToday={earnedToday} remainingIncense={personal.remainingIncense}
-            reducedMotion={reducedMotion} {...(incenseCaption === undefined ? {} : { caption: incenseCaption })} />
-        </div>
         <div
-          style={{ ...flankStyle, right: '-5px', zIndex: 5 }}
+          style={{ ...flankStyle, left: '-5px', zIndex: 5 }}
           data-liangxiang-personal="available"
         >
           <PersonalIncenseCaption kind="available" earnedIncenseToday={earnedToday} remainingIncense={personal.remainingIncense}
+            reducedMotion={reducedMotion} {...(incenseCaption === undefined ? {} : { caption: incenseCaption })} />
+        </div>
+        <div style={{ ...flankStyle, right: '-5px', zIndex: 5 }} data-liangxiang-personal="incense">
+          <PersonalIncenseCaption earnedIncenseToday={earnedToday} remainingIncense={personal.remainingIncense}
             reducedMotion={reducedMotion} {...(incenseCaption === undefined ? {} : { caption: incenseCaption })} />
         </div>
       </div>
@@ -934,7 +942,7 @@ export function Panel(props: PanelProps): ReactElement {
         <button
           type="button"
           data-liangxiang-vote="up"
-          disabled={authorityUnavailable}
+          disabled={authorityUnavailable || dailyFull}
           aria-disabled={votingDisabled}
           aria-description={votingDisabled ? disabledReason : `${VOTE_UP_NAME}一炷香，长按倾炉；右键设定时默认夯`}
           data-charging={chargeVoteType === 'up' ? '' : undefined}
@@ -952,7 +960,7 @@ export function Panel(props: PanelProps): ReactElement {
             else onVote('up')
           }}
           onPointerDown={(event) => {
-            if (outOfIncense || authorityUnavailable) return
+            if (votingDisabled) return
             onVotePointerDown('up', event)
           }}
           onPointerUp={(event) => onVotePointerUp('up', event)}
@@ -975,14 +983,14 @@ export function Panel(props: PanelProps): ReactElement {
           ) : null}
           <span data-liangxiang-vote-label="">
             {chargeVoteType === 'up' && charge >= DUMP_ARMED_CHARGE
-              ? `倾炉 ×${Math.min(personal.remainingIncense, VOTE_COUNT_MAX)}`
+              ? `倾炉 ×${Math.min(personal.remainingIncense, state.quota?.vote_remaining ?? VOTE_COUNT_MAX, VOTE_COUNT_MAX)}`
               : VOTE_UP_LABEL}
           </span>
         </button>
         <button
           type="button"
           data-liangxiang-vote="down"
-          disabled={authorityUnavailable}
+          disabled={authorityUnavailable || dailyFull}
           aria-disabled={votingDisabled}
           aria-description={votingDisabled ? disabledReason : `${VOTE_DOWN_NAME}一炷香，长按倾炉；右键设定时默认拉`}
           data-charging={chargeVoteType === 'down' ? '' : undefined}
@@ -1000,7 +1008,7 @@ export function Panel(props: PanelProps): ReactElement {
             else onVote('down')
           }}
           onPointerDown={(event) => {
-            if (outOfIncense || authorityUnavailable) return
+            if (votingDisabled) return
             onVotePointerDown('down', event)
           }}
           onPointerUp={(event) => onVotePointerUp('down', event)}
@@ -1023,7 +1031,7 @@ export function Panel(props: PanelProps): ReactElement {
           ) : null}
           <span data-liangxiang-vote-label="">
             {chargeVoteType === 'down' && charge >= DUMP_ARMED_CHARGE
-              ? `倾炉 ×${Math.min(personal.remainingIncense, VOTE_COUNT_MAX)}`
+              ? `倾炉 ×${Math.min(personal.remainingIncense, state.quota?.vote_remaining ?? VOTE_COUNT_MAX, VOTE_COUNT_MAX)}`
               : VOTE_DOWN_LABEL}
           </span>
         </button>
@@ -1330,7 +1338,7 @@ export function Panel(props: PanelProps): ReactElement {
                       data-liangxiang-utility-action="day-end"
                       aria-pressed={state.dayEnd?.enabled ?? false}
                       aria-busy={dayEndPending}
-                      aria-label={`定时上香：${state.dayEnd?.enabled ? '已开启' : '已关闭'}，每 10 分钟满额上香，23:59 收尾，默认${state.dayEnd?.voteType === 'down' ? '拉' : '夯'}`}
+                      aria-label={`定时上香：${state.dayEnd?.enabled ? '已开启' : '已关闭'}，${scheduleCopy}，默认${state.dayEnd?.voteType === 'down' ? '拉' : '夯'}`}
                       aria-describedby="liangxiang-day-end-hint"
                       disabled={dayEndPending || !state.dayEnd?.available}
                       onClick={onDayEndToggle}
@@ -1345,7 +1353,7 @@ export function Panel(props: PanelProps): ReactElement {
                     <span id="liangxiang-day-end-hint" data-liangxiang-day-end-hint="" role="tooltip">
                       {state.dayEnd?.available
                         ? <>
-                          <span data-liangxiang-day-end-summary="">满 500 炷后每 10 分钟上香，23:59 再按限额收尾一次。</span>
+                          <span data-liangxiang-day-end-summary="">{scheduleCopy}</span>
                           <span data-liangxiang-day-end-direction="">
                             <span>右键夯/拉设置方向</span>
                             <strong>当前：{state.dayEnd.voteType === 'down' ? '拉' : '夯'}</strong>
@@ -1353,6 +1361,8 @@ export function Panel(props: PanelProps): ReactElement {
                         </>
                         : '定时设置暂不可用，请确认 DSH 已连接并加载新版插件。'}
                     </span>
+                    {props.onDayEndConfigure && <TimedIncenseSettings schedule={plan ?? { intervalMinutes: 10, amount: VOTE_COUNT_MAX }}
+                      disabled={!state.dayEnd?.available || dayEndPending} onSave={props.onDayEndConfigure} />}
                   </div>
                   <button
                     type="button"

@@ -1156,6 +1156,7 @@ test('position markers and repeated point or batch clicks report confirmed facts
   await marker.click()
   const detail = dialog.locator('[data-liangxiang-market-point-detail]')
   await expect(detail).toContainText('最近投入/调整 12:00')
+  await expect(detail).toContainText('午盘当前池：多30 / 空20')
   await expect(detail).toContainText('做多10炷')
   await expect(detail).toContainText('不是成交价')
   await expect(speech).toContainText('做多10炷')
@@ -1187,6 +1188,28 @@ test('position markers and repeated point or batch clicks report confirmed facts
   await expect(marker).toBeVisible()
   expect(writes).toBe(0)
   await expect(dialog.locator('[data-liangxiang-market-available]')).toHaveText('90')
+})
+
+test('a short neighbouring candle cannot steal a click inside the previous historical interval', async ({ page }) => {
+  const data = candles().filter(c => c.at <= DAY + 10 * HOUR + 30 * MINUTE)
+  await page.route('**/liangxiang/api/market/candles?*', route => route.fulfill({ json: candlePage(route.request().url(), data) }))
+  const dialog = await openMarket(page)
+  for (const name of ['K 线', '潮汐']) {
+    await dialog.getByRole('button', { name, exact: true }).click()
+    const chart = dialog.locator('svg[data-liangxiang-market-from]')
+    const point = await chart.evaluate((el, at) => {
+      const svg = el as SVGSVGElement
+      const clip = svg.querySelector<SVGRectElement>('#liangxiang-market-price-clip rect')!
+      const from = Number(svg.dataset.liangxiangMarketFrom), until = Number(svg.dataset.liangxiangMarketUntil)
+      const x = clip.x.baseVal.value + clip.width.baseVal.value * (at - from) / (until - from)
+      const y = clip.y.baseVal.value + clip.height.baseVal.value / 2
+      const point = new DOMPoint(x, y).matrixTransform(svg.getScreenCTM()!)
+      return { x: point.x, y: point.y }
+    }, DAY + 10 * HOUR + 28 * MINUTE)
+    await page.mouse.click(point.x, point.y)
+    await expect(dialog.locator('[data-liangxiang-market-point-detail]')).toContainText('10:30')
+    await expect(dialog.locator('[data-liangxiang-market-point-detail]')).not.toContainText('10:31')
+  }
 })
 
 test('first loading swims two loops, keeps one fish and returns without blocking the ready market', async ({ page }) => {

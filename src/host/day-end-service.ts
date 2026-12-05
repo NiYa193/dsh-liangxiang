@@ -3,6 +3,7 @@ import { EMPTY_LOCAL_INCENSE, recordLocalIncenseVote, rollLocalIncenseDay, VOTE_
 import type { Clock } from '../shared/business-date.ts'
 import { DEFAULT_DAY_END, parseDayEndPreferences, parseDayEndState, type DayEndPersistence, type DayEndPreferences, type DayEndState, type DayEndJob } from '../shared/day-end.ts'
 import type { LiangxiangWireState, WireVoteRequest } from '../shared/wire.ts'
+import { BackendClientError } from './backend-client.ts'
 import { AuthoritySlot } from './authority-slot.ts'
 import type { LiangHostService, VoteOutcome } from './service.ts'
 
@@ -66,7 +67,8 @@ export class DayEndService extends AuthoritySlot {
       : ledger.businessDate === wire.businessDate ? ledger : { ...rollLocalIncenseDay(ledger), businessDate: wire.businessDate }
     return { ...wire, ...(timedIncense === undefined ? {} : { timedIncense }), streamingActive: this.streamingActive,
       revision: wire.revision + this.settingsRevision + this.activityRevision,
-      dayEnd: { enabled: this.state.enabled, voteType: this.state.voteType, available: this.persistence !== null } }
+      dayEnd: { enabled: this.state.enabled, voteType: this.state.voteType, available: this.persistence !== null,
+        ...(this.state.schedule === undefined ? {} : { schedule: this.state.schedule }) } }
   }
 
   /** Ephemeral Host → Client metadata only; never a balance or persisted setting. */
@@ -93,7 +95,8 @@ export class DayEndService extends AuthoritySlot {
       if (this.persistence === null || this.stopped) throw new Error('定时设置尚未加载，请稍后重试')
       const next = change(this.state)
       await this.persistence.setDayEndState(next)
-      if (this.state.enabled !== next.enabled) {
+      if (this.state.enabled !== next.enabled || this.state.schedule?.amount !== next.schedule?.amount
+        || this.state.schedule?.intervalMinutes !== next.schedule?.intervalMinutes) {
         this.generation += 1
         this.periodicReadyAt = 0
       }
@@ -152,24 +155,37 @@ export class DayEndService extends AuthoritySlot {
     const mode = wire.authorityMode === 'LOCAL_FAKE_DEV' ? 'local' : 'online'
     const key = `${mode}:${timing.businessDate}:${wire.activeCase.id}`
     if (this.scheduleKey !== key || this.scheduledAuthority !== this.current) {
+      if (!this.state.schedule || this.scheduledAuthority !== this.current) this.periodicReadyAt = 0
       this.scheduleKey = key
       this.scheduledAuthority = this.current
-      this.periodicReadyAt = 0
       this.retryAt = 0
     }
     const job = this.state.jobs[mode]?.businessDate === timing.businessDate ? this.state.jobs[mode] : undefined
-    const closing = timing.now >= timing.endsAt - START_BEFORE_END_MS
+    const plan = this.state.schedule
+    const closing = !plan && timing.now >= timing.endsAt - START_BEFORE_END_MS
     const done = job?.done && job.caseId === wire.activeCase.id && job.kind !== 'periodic'
     let delay = Math.max(0, timing.endsAt - START_BEFORE_END_MS - timing.now)
-    if (!closing && (job === undefined || job.kind === 'periodic')) {
+    const pending = job !== undefined && !job.done
+    if (plan) {
+      // Regular authority reconnects emit a new frame. Resume with a fresh interval, never a catch-up dump.
+      if (!pending && (!wire.authorityAvailable || this.changingMode())) { this.periodicReadyAt = 0; return }
+      if (this.periodicReadyAt === 0) this.periodicReadyAt = this.clock.now() + plan.intervalMinutes * 60_000
+      delay = pending ? 0 : Math.max(0, this.periodicReadyAt - this.clock.now())
+      if (pending && job.kind !== 'periodic') delay = Math.max(0, timing.endsAt - START_BEFORE_END_MS - timing.now)
+    } else if (!closing && (job === undefined || job.kind === 'periodic')) {
       if (job?.kind === 'periodic' && !job.done) delay = 0
       else if (wire.personal.remainingIncense >= VOTE_COUNT_MAX) {
         if (this.periodicReadyAt === 0) this.periodicReadyAt = this.clock.now() + AUTO_DUMP_PERIOD_MS
         delay = Math.min(delay, Math.max(0, this.periodicReadyAt - this.clock.now()))
       } else this.periodicReadyAt = 0
     }
-    if ((closing && done) || timing.now >= timing.endsAt - STOP_BEFORE_END_MS) delay = Math.max(RETRY_MS, timing.endsAt - timing.now + 1_000)
+    const dayExhausted = !pending && wire.personal.quota?.vote_remaining === 0
+    if (dayExhausted) this.periodicReadyAt = 0
+    if ((closing && done) || dayExhausted || timing.now >= timing.endsAt - STOP_BEFORE_END_MS) {
+      delay = Math.max(RETRY_MS, timing.endsAt - timing.now + 1_000)
+    }
     else if (!wire.authorityAvailable || this.changingMode() || this.manualPending > 0) delay = Math.max(delay, RETRY_MS)
+    if (pending && job.notBefore !== undefined) delay = Math.max(delay, job.notBefore - timing.now)
     delay = Math.max(delay, this.retryAt - this.clock.now(), this.gestureUntil - this.clock.now(), this.lastManualAt + MANUAL_IDLE_MS - this.clock.now())
     const context: ScheduleContext = { authority: this.current, businessDate: timing.businessDate,
       caseId: wire.activeCase.id, generation: this.generation }
@@ -196,6 +212,7 @@ export class DayEndService extends AuthoritySlot {
     if (this.running || !this.inWindow(context)) { this.schedule(); return }
     this.running = true
     const { authority } = context
+    let attempted: DayEndJob | undefined
     try {
       await this.enqueue(authority, async () => {
         if (!this.canPrepareVote(context)) return
@@ -207,19 +224,28 @@ export class DayEndService extends AuthoritySlot {
         let job = this.state.jobs[mode]
         const timing = authority.dayEndTiming?.()
         if (timing == null) return
+        const plan = this.state.schedule
+        const period = plan ? plan.intervalMinutes * 60_000 : AUTO_DUMP_PERIOD_MS
         const closing = timing.now >= timing.endsAt - START_BEFORE_END_MS
         const today = job?.businessDate === wire.businessDate
-        if (today && job?.done && job.caseId === wire.activeCase.id && job.kind !== 'periodic') return
+        if (!plan && today && job?.done && job.caseId === wire.activeCase.id && job.kind !== 'periodic') return
         const pending = today && job && !job.done
         if (!pending) {
-          if (!closing && (this.periodicReadyAt === 0 || this.clock.now() < this.periodicReadyAt || wire.personal.remainingIncense < VOTE_COUNT_MAX)) {
+          if (plan && this.clock.now() < this.periodicReadyAt) return
+          if (!plan && !closing && (this.periodicReadyAt === 0 || this.clock.now() < this.periodicReadyAt || wire.personal.remainingIncense < VOTE_COUNT_MAX)) {
             this.periodicReadyAt = 0
             return
           }
-          const count = Math.min(VOTE_COUNT_MAX, wire.personal.remainingIncense)
-          if (count < 1) { this.retryAt = this.clock.now() + RETRY_MS; return }
+          const quota = wire.personal.quota
+          const count = Math.min(plan?.amount ?? VOTE_COUNT_MAX, wire.personal.remainingIncense,
+            quota?.vote_remaining ?? Infinity, quota?.vote_available_now ?? VOTE_COUNT_MAX)
+          if (count < 1) {
+            if (plan) this.periodicReadyAt = this.clock.now() + period
+            else this.retryAt = this.clock.now() + (quota?.vote_available_now === 0 ? 60_000 : RETRY_MS)
+            return
+          }
           job = { businessDate: wire.businessDate, caseId: wire.activeCase.id,
-            requestId: randomUUID(), voteType: this.state.voteType, count, done: false, kind: closing ? 'closing' : 'periodic' }
+            requestId: randomUUID(), voteType: this.state.voteType, count, done: false, kind: !plan && closing ? 'closing' : 'periodic' }
           const prepared = job
           // Persist the exact intent BEFORE sending. Restart/uncertain retry
           // reuses its ID, direction, case and count, even if preferences change.
@@ -228,6 +254,8 @@ export class DayEndService extends AuthoritySlot {
         if (job === undefined || job.done || !this.canPrepareVote(context)) return
         // A legacy closing receipt is never replayed during the daytime.
         if (job.kind !== 'periodic' && !closing) return
+        if (job.notBefore !== undefined && timing.now < job.notBefore) return
+        attempted = job
         const outcome = await authority.vote({ caseId: job.caseId, voteType: job.voteType, requestId: job.requestId, count: job.count })
         if (outcome.result.status === 'accepted' || outcome.result.status === 'rejected') {
           const completed: DayEndJob = { ...job, done: true }
@@ -242,13 +270,25 @@ export class DayEndService extends AuthoritySlot {
             return { ...s, jobs: { ...s.jobs, [mode]: completed },
               incense: { ...s.incense, [mode]: { ...recordLocalIncenseVote(ledger, completed.voteType, accepted), businessDate: completed.businessDate } } }
           })
-          if (job.kind === 'periodic') this.periodicReadyAt = this.clock.now() + AUTO_DUMP_PERIOD_MS
+          if (job.kind === 'periodic' && this.generation === context.generation) this.periodicReadyAt = this.clock.now() + period
         }
       })
-    } catch {
+    } catch (error) {
       // No private request/identity/transport details in diagnostics.
       this.warn('[dsh-liangxiang] timed incense paused; the same intent may retry before day close')
-      this.retryAt = this.clock.now() + RETRY_MS
+      const backoff = error instanceof BackendClientError && error.status === 429
+        ? Math.max(this.state.schedule ? this.state.schedule.intervalMinutes * 60_000 : 60_000, error.retryAfterMs)
+        : RETRY_MS
+      this.retryAt = this.clock.now() + backoff
+      const timing = authority.dayEndTiming?.()
+      if (error instanceof BackendClientError && error.status === 429 && attempted && timing?.businessDate === attempted.businessDate) {
+        const paused = { ...attempted, notBefore: Math.min(timing.endsAt, timing.now + backoff) }
+        const mode = authority.getWireState().authorityMode === 'LOCAL_FAKE_DEV' ? 'local' : 'online'
+        try {
+          await this.save(s => s.jobs[mode]?.requestId === paused.requestId && !s.jobs[mode]?.done
+            ? { ...s, jobs: { ...s.jobs, [mode]: paused } } : s)
+        } catch { /* The in-memory backoff and previously saved intent still apply. */ }
+      }
     } finally {
       this.running = false
       this.schedule()

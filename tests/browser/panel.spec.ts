@@ -123,7 +123,9 @@ test('personal flanks stay symmetric and passive while ring keeps exact next-inc
   const available = panel.locator('[data-liangxiang-personal="available"]')
   expect(await available.getAttribute('tabindex')).toBeNull()
   await expect(available.locator('[data-liangxiang-personal-caption]')).toHaveAttribute('aria-label', `个人余香${personal.remainingIncense.toLocaleString('zh-CN')}炷`)
-  await expect(panel.locator('[data-caption-label]')).toHaveText(['今日凝香', '个人余香'])
+  await expect(panel.locator('[data-caption-label]')).toHaveText(['个人余香', '今日凝香'])
+  const earned = panel.locator('[data-liangxiang-personal="incense"]')
+  expect((await available.boundingBox())!.x).toBeLessThan((await earned.boundingBox())!.x)
   await expect(panel.locator('[data-liangxiang-personal="next-incense"]')).toHaveCount(0)
   for (const button of await panel.locator('[data-liangxiang-vote]').all()) {
     expect(await button.getAttribute('title')).toBeNull()

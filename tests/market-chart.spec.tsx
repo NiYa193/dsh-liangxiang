@@ -34,6 +34,8 @@ describe('readable official market chart, independent of the header illustration
       expect(marker).toContain('最近投入/调整 10:00')
       expect(marker).toContain('本段收梁位61.000000%，不是成交价')
       expect(marker).toContain('data-ratio="0.61"')
+      expect(marker).toContain('当前池：多')
+      expect(marker).toContain(' / 空')
     }
     expect(renderToStaticMarkup(<MarketChart state={s} candles={[]} animated={false} />)).not.toContain('data-liangxiang-market-position-marker=')
     s.market!.batches[0]!.position!.submitted_at = DAY + 25 * HOUR

@@ -487,7 +487,7 @@ export function createLiangxiangApi(
       try {
         const raw: unknown = JSON.parse(await readBoundedBody(req, MAX_VOTE_BODY_BYTES))
         const preferences = parseDayEndPreferences(raw)
-        if (Object.keys(raw as object).some(k => k !== 'enabled' && k !== 'voteType')) throw new Error('unknown day-end setting')
+        if (Object.keys(raw as object).some(k => k !== 'enabled' && k !== 'voteType' && k !== 'schedule')) throw new Error('unknown day-end setting')
         await options.setDayEndPreferences(preferences)
         writeJson(res, 200, service.getWireState())
       } catch (error) {

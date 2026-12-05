@@ -477,6 +477,7 @@ export class BackendLiangService implements LiangHostService {
           this.usage.effectiveTokensFor(this.businessDate),
           this.displayBaseline,
         ),
+        ...(personal.quota === undefined ? {} : { quota: personal.quota }),
         usedIncenseToday: personal.used_incense,
         remainingIncense: personal.remaining_incense,
         tokenPerIncense: personal.token_per_incense,
@@ -659,7 +660,13 @@ export class BackendLiangService implements LiangHostService {
   }
 
   private adoptPersonalState(personal: V1PersonalState): void {
-    const current = this.personal?.wallet
+    const previous = this.personal
+    const current = previous?.wallet
+    if (personal.quota && previous?.quota && personal.business_date === previous.business_date) {
+      personal = { ...personal, quota: { ...personal.quota,
+        vote_remaining: Math.min(previous.quota.vote_remaining, personal.quota.vote_remaining),
+        mint_remaining: Math.min(previous.quota.mint_remaining, personal.quota.mint_remaining) } }
+    }
     this.personal = personal
     if (current !== undefined && (personal.wallet === undefined || current.version > personal.wallet.version)) this.adoptWallet(current)
     const wallet = this.personal.wallet

@@ -1,3 +1,5 @@
+import { DAILY_VOTE_FULL } from '../shared/incense-quota.ts'
+import { DEFAULT_INCENSE_SCHEDULE, type IncenseSchedule } from '../shared/day-end.ts'
 import { updateLocalStats } from './local-stat-lock.ts'
 /**
  * 梁相 entry + panel container.
@@ -782,7 +784,9 @@ export function LiangxiangBadge(): ReactElement {
 
   const onVote = (voteType: VoteType, count = 1): void => {
     if (voteInFlight.current) return
-    const remainingBefore = store.getSnapshot().personal.remainingIncense
+    const latest = store.getSnapshot()
+    if (latest.quota?.vote_remaining === 0) { setVoteFeedback(DAILY_VOTE_FULL); return }
+    const remainingBefore = Math.min(latest.personal.remainingIncense, latest.quota?.vote_remaining ?? Infinity)
     if (remainingBefore <= 0) {
       onInsufficientVote(voteType)
       return
@@ -921,19 +925,25 @@ export function LiangxiangBadge(): ReactElement {
     clearCharge()
   }
 
-  const changeDayEnd = (voteType?: VoteType): void => {
+  const changeDayEnd = async (voteType?: VoteType, schedule?: IncenseSchedule): Promise<boolean> => {
     const current = state.dayEnd
-    if (dayEndSaving.current || !current?.available) return
+    if (dayEndSaving.current || !current?.available) return false
     clearCharge()
     dayEndSaving.current = true
     setDayEndPending(true)
-    const preferences = { enabled: voteType === undefined ? !current.enabled : current.enabled, voteType: voteType ?? current.voteType }
-    store.setDayEndPreferences(preferences).then(
-      () => setVoteFeedback(voteType === undefined
-        ? (preferences.enabled ? '已开启定时上香' : '已关闭定时上香')
-        : `定时上香：默认投${voteType === 'up' ? '夯' : '拉'}`),
-      () => setVoteFeedback('定时设置未保存，请稍后重试'),
-    ).finally(() => { dayEndSaving.current = false; setDayEndPending(false) })
+    const toggle = voteType === undefined && schedule === undefined
+    const plan = schedule ?? current.schedule ?? (toggle && !current.enabled ? DEFAULT_INCENSE_SCHEDULE : undefined)
+    const preferences = { enabled: toggle ? !current.enabled : current.enabled, voteType: voteType ?? current.voteType,
+      ...(plan ? { schedule: plan } : {}) }
+    try {
+      await store.setDayEndPreferences(preferences)
+      setVoteFeedback(schedule ? '定时设置已保存' : toggle
+        ? (preferences.enabled ? '已开启定时上香' : '已关闭定时上香') : `定时上香：默认投${voteType === 'up' ? '夯' : '拉'}`)
+      return true
+    } catch {
+      setVoteFeedback('定时设置未保存，请稍后重试')
+      return false
+    } finally { dayEndSaving.current = false; setDayEndPending(false) }
   }
   const onReconcileAsk = (): void => {
     setModeConfirmOpen(false)
@@ -1105,7 +1115,8 @@ export function LiangxiangBadge(): ReactElement {
           displayUniqueVoters={displayUniqueVoters}
           onVote={onVote}
           dayEndPending={dayEndPending}
-          onDayEndToggle={() => changeDayEnd()}
+          onDayEndToggle={() => { void changeDayEnd() }}
+          onDayEndConfigure={schedule => changeDayEnd(undefined, schedule)}
           onDayEndDirection={type => changeDayEnd(type)}
           onVoteClick={onVoteClick}
           onVotePointerDown={onVotePointerDown}

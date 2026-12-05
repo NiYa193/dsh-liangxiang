@@ -287,7 +287,7 @@ describe('region 2: 香火 | 梁子 + 梁位 | 下一炷', () => {
     const active = renderPanel({ ...state, streamingActive: true })
     // Activity decorates the real water and ring, never today's settled number.
     expect(findByAttr(active, 'data-liangxiang-stream-status')).toHaveLength(0)
-    expect(textContent(findByAttr(active, 'data-caption-copy'))).toBe('今日凝香7炷个人余香5炷')
+    expect(textContent(findByAttr(active, 'data-caption-copy'))).toBe('个人余香5炷今日凝香7炷')
     expect(textContent(findByAttr(active, 'data-caption-copy'))).toBe(textContent(findByAttr(idle, 'data-caption-copy')))
     expect(findByAttr(active, 'data-liangxiang-stream-activity')).toHaveLength(1)
     expect(findByAttr(active, 'data-liangxiang-stream-bubble')).toHaveLength(8)
@@ -312,7 +312,7 @@ describe('region 2: 香火 | 梁子 + 梁位 | 下一炷', () => {
   it('shows the actual incense gain when one update crosses multiple sticks', () => {
     const state = demoState()
     const tree = renderPanel(state, '', { condensedIncense: 6, incenseCaption: { view: 'gain', gain: 6, sequence: 1 } })
-    const feedback = findByAttr(tree, 'data-liangxiang-personal-caption')[0]
+    const feedback = findByAttr(tree, 'data-kind', 'earned')[0]
     expect(feedback?.props['data-view']).toBe('gain')
     expect(textContent(findByAttr([feedback!], 'data-caption-copy'))).toBe('今日凝香7炷')
     expect(textContent(findByAttr(tree, 'data-liangxiang-vote-feedback'))).toBe('凝香 +6炷 · 余5炷')
@@ -435,8 +435,8 @@ describe('region 2: 香火 | 梁子 + 梁位 | 下一炷', () => {
       expect(anchor.justifyContent).toBe('center')
       expect(incense.position).toBe('absolute')
       expect(next.position).toBe('absolute')
-      expect(incense.left).toBe('-5px')
-      expect(next.right).toBe('-5px')
+      expect(incense.right).toBe('-5px')
+      expect(next.left).toBe('-5px')
       expect(incense.width).toBe(next.width)
       expect(incense.height).toBe(`${RING_SIZE}px`)
       expect(next.height).toBe(`${RING_SIZE}px`)
@@ -474,7 +474,7 @@ describe('region 2: 香火 | 梁子 + 梁位 | 下一炷', () => {
     expect(units).toHaveLength(2)
     expect(styleOf(units[0])).toEqual(styleOf(units[1]))
     expect(PERSONAL_INCENSE_CAPTION_CSS).toContain('[data-caption-amount] { font-weight:700;')
-    expect(textContent(findByAttr(tree, 'data-caption-label'))).toBe('今日凝香个人余香')
+    expect(textContent(findByAttr(tree, 'data-caption-label'))).toBe('个人余香今日凝香')
   })
 
   it('names the personal ring 香火环 in accessible copy', () => {
@@ -493,7 +493,7 @@ describe('region 2: 香火 | 梁子 + 梁位 | 下一炷', () => {
     const inspecting = renderPanel(state, '', { incenseCaption: { view: 'balance', gain: 0, sequence: 2 } })
     expect(textContent(findByAttr(inspecting, 'data-caption-copy'))).toBe(textContent(findByAttr(idle, 'data-caption-copy')))
     expect(textContent(findByAttr(inspecting, 'data-liangxiang-vote-feedback'))).toBe('个人余香 5 炷')
-    expect(findByAttr(inspecting, 'data-liangxiang-personal-caption').map(node => node.props['aria-label'])).toEqual(['今日凝香7炷', '个人余香5炷'])
+    expect(findByAttr(inspecting, 'data-liangxiang-personal-caption').map(node => node.props['aria-label'])).toEqual(['个人余香5炷', '今日凝香7炷'])
     expect(textContent(idle)).not.toContain('可打梁')
   })
 
@@ -513,8 +513,8 @@ describe('region 2: 香火 | 梁子 + 梁位 | 下一炷', () => {
   it('compacts both permanent captions while retaining exact ring progress', () => {
     const store = createMockLiangxiangStore({ effectiveTokensToday: 1_234 * 50_000, usedIncenseToday: 234 })
     const tree = renderPanel(store.getSnapshot())
-    expect(textContent(findByAttr(tree, 'data-caption-copy'))).toBe('今日凝香1.23K炷个人余香1K炷')
-    expect(findByAttr(tree, 'data-liangxiang-personal-caption').map(node => node.props['aria-label'])).toEqual(['今日凝香1,234炷', '个人余香1,000炷'])
+    expect(textContent(findByAttr(tree, 'data-caption-copy'))).toBe('个人余香1K炷今日凝香1.23K炷')
+    expect(findByAttr(tree, 'data-liangxiang-personal-caption').map(node => node.props['aria-label'])).toEqual(['个人余香1,000炷', '今日凝香1,234炷'])
     expect(textContent(tree)).toContain('距下一炷还差 50,000 当量')
     expect(findByAttr(tree, 'data-liangxiang-personal', 'next-incense')).toHaveLength(0)
   })
@@ -529,7 +529,7 @@ describe('region 2: 香火 | 梁子 + 梁位 | 下一炷', () => {
     expect(textContent(progressed)).toContain('距下一炷还差 33,100 当量')
     await store.vote('up')
     const spent = renderPanel(store.getSnapshot())
-    expect(textContent(findByAttr(spent, 'data-caption-copy'))).toBe('今日凝香10炷个人余香9炷')
+    expect(textContent(findByAttr(spent, 'data-caption-copy'))).toBe('个人余香9炷今日凝香10炷')
     expect(findByAttr(spent, 'data-liangxiang-ring')[0]?.props['data-fill']).toBe(findByAttr(progressed, 'data-liangxiang-ring')[0]?.props['data-fill'])
   })
 
@@ -659,7 +659,7 @@ describe('region 2: 香火 | 梁子 + 梁位 | 下一炷', () => {
     const overflow = findByAttr(tree, 'data-liangxiang-incense-overflow')
     expect(overflow).toHaveLength(0)
     expect(findByAttr(tree, 'data-liangxiang-overflow-aura')).toHaveLength(0)
-    expect(textContent(findByAttr(tree, 'data-caption-copy'))).toBe('今日凝香1K炷个人余香1K炷')
+    expect(textContent(findByAttr(tree, 'data-caption-copy'))).toBe('个人余香1K炷今日凝香1K炷')
     expect(findByAttr(tree, 'data-liangxiang-ring')[0]?.props['data-remaining']).toBe(1_000)
   })
 
@@ -916,7 +916,7 @@ describe('region 3: exactly two vote buttons', () => {
     }
     const tree = renderPanel(state)
     expect(textContent(tree)).toContain(COMMUNITY_UNAVAILABLE_REASON)
-    expect(textContent(findByAttr(tree, 'data-caption-copy'))).toBe('今日凝香7炷个人余香5炷')
+    expect(textContent(findByAttr(tree, 'data-caption-copy'))).toBe('个人余香5炷今日凝香7炷')
     for (const vote of findByAttr(tree, 'data-liangxiang-vote')) {
       expect(vote.props.disabled).toBe(true)
       expect(vote.props['aria-description']).toBe(COMMUNITY_UNAVAILABLE_REASON)
@@ -1228,10 +1228,22 @@ describe('wallet compatibility feedback', () => {
 })
 
 
+it('uses confirmed daily quotas independently from spendable funds and next-stick progress', () => {
+  const state = onlineState()
+  const render = (vote: number, mint: number) => renderPanel({ ...state, quota: { vote_remaining: vote, mint_remaining: mint } })
+  const full = render(0, 0)
+  expect(findByAttr(full, 'data-liangxiang-vote').every(button => button.props.disabled)).toBe(true)
+  expect(textContent(findByAttr(full, 'data-liangxiang-vote-feedback'))).toContain('今日上香、凝香均已满')
+  expect(textContent(findByAttr(full, 'data-liangxiang-personal', 'available'))).toContain('5炷')
+  const mintOnly = render(10, 0)
+  expect(findByAttr(mintOnly, 'data-liangxiang-vote').every(button => !button.props.disabled)).toBe(true)
+  expect(textContent(findByAttr(mintOnly, 'data-liangxiang-vote-feedback'))).toContain('余香可照常使用')
+})
+
 it('does not add unsupported daily-cap labels or locks to a large cumulative wallet', () => {
   const state = onlineState()
   const tree = renderPanel({ ...state, personal: { ...state.personal, earnedIncenseToday: 15_000, usedIncenseToday: 6_000, remainingIncense: 18_000 } })
-  expect(textContent(findByAttr(tree, 'data-caption-copy'))).toBe('今日凝香1.5万炷个人余香1.8万炷')
+  expect(textContent(findByAttr(tree, 'data-caption-copy'))).toBe('个人余香1.8万炷今日凝香1.5万炷')
   expect(textContent(tree)).not.toMatch(/今日已满|明日再来/)
   for (const button of findByAttr(tree, 'data-liangxiang-vote')) expect(button.props['aria-disabled']).toBe(false)
 })
