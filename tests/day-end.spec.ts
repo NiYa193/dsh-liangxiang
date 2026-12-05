@@ -513,8 +513,23 @@ describe('custom timed ordinary votes', () => {
     await vi.advanceTimersByTimeAsync(60_000)
     expect(vote.mock.calls[1]?.[0].count).toBe(2)
     room = 0
+    const refreshes = vi.mocked(s.inner.refreshNow!).mock.calls.length
     await vi.advanceTimersByTimeAsync(8 * 60_000)
+    expect(vi.mocked(s.inner.refreshNow!).mock.calls.length).toBe(refreshes)
     expect(vote).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps a stored long interval, and accepts a new plan at the current maximum', async () => {
+    const s = setup(false, 100)
+    await s.persistence.setDayEndState({ ...s.state(), schedule: { intervalMinutes: 1440, amount: 5 } })
+    s.service.dispose()
+    const restarted = s.wrap()
+    expect(restarted.getWireState().dayEnd?.schedule?.intervalMinutes).toBe(1440)
+    await restarted.setDayEndPreferences({ ...plan, schedule: { intervalMinutes: 1440, amount: 5 } })
+    await expect(restarted.setDayEndPreferences({ ...plan, schedule: { intervalMinutes: 61, amount: 5 } })).rejects.toThrow()
+    await restarted.setDayEndPreferences({ ...plan, schedule: { intervalMinutes: 60, amount: 5 } })
+    expect(restarted.getWireState().dayEnd?.schedule?.intervalMinutes).toBe(60)
+    restarted.dispose()
   })
 
   it('clamps to the actual balance, skips empty slots and restarts without backfilling', async () => {
@@ -552,7 +567,7 @@ describe('custom timed ordinary votes', () => {
 
   it('validates whole minutes and sticks and keeps a configured plan when an older tab only toggles', async () => {
     const s = setup(false)
-    for (const [intervalMinutes, amount] of [[0, 5], [1441, 1], [1.5, 1], [1, 501], [1, 0]]) {
+    for (const [intervalMinutes, amount] of [[0, 5], [61, 1], [1441, 1], [1.5, 1], [1, 501], [1, 0]]) {
       await expect(s.service.setDayEndPreferences({ ...plan, schedule: { intervalMinutes: intervalMinutes!, amount: amount! } })).rejects.toThrow()
     }
     await s.service.setDayEndPreferences({ ...plan, enabled: false })

@@ -78,7 +78,7 @@ export const MARKET_DIALOG_CSS = marketCss(`
 .~chart-quotes b{font-size:12px;font-weight:600;white-space:nowrap}
 .~chart-scroll{position:relative;flex:1;min-height:140px;overflow:hidden}
 .~chart-scroll>svg{width:100%;height:100%;display:block}
-.~chart-tip{position:absolute;z-index:3;pointer-events:none;padding:6px 8px;border:1px solid var(--~border);border-radius:7px;background:var(--~paper);color:var(--~ink);font-size:11px;line-height:16px;box-shadow:0 2px 8px #081d461c}
+.~chart-tip{box-sizing:border-box;max-height:calc(100% - 16px);overflow:auto;overflow-wrap:anywhere;position:absolute;z-index:3;pointer-events:none;padding:6px 8px;border:1px solid var(--~border);border-radius:7px;background:var(--~paper);color:var(--~ink);font-size:11px;line-height:16px;box-shadow:0 2px 8px #081d461c}
 .~chart-tip>b,.~chart-tip>span{display:block}
 .~stage-tabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;flex:none;height:46px;margin-top:4px;padding:3px;background:var(--~paper-2);border-radius:10px}
 [data-~dialog] .~stage-tabs button{padding:0;min-width:0;min-height:40px;border-radius:8px;color:var(--~sub)}

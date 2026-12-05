@@ -198,7 +198,7 @@ test('continuous activity keeps the daily caption while a confirmed receipt reti
   const receipt=fixture.panel.locator('[data-liangxiang-condensation-receipt]')
   await expect(receipt).toBeVisible()
   expect(await receipt.evaluate(element=>getComputedStyle(element).animationName)).toBe('liangxiang-receipt-arrive')
-  await expect(fixture.panel.locator('[data-caption-label]')).toHaveText(['今日凝香', '个人余香'])
+  await expect(fixture.panel.locator('[data-caption-label]')).toHaveText(['个人余香', '今日凝香'])
   await expect.poll(()=>fixture.panel.locator('[data-liangxiang-stream-bubble]:not([hidden])').count()).toBeGreaterThanOrEqual(2)
   await expect(caption).toHaveAttribute('data-view', 'balance', { timeout: 2_000 })
   await expect(caption).toHaveAttribute('data-view', 'daily', { timeout: 3_100 })

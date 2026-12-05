@@ -15,7 +15,7 @@ export function startRehearsal(env: Record<string, string | undefined> = process
   const config = resolveBackendConfig({ ...env, LIANGXIANG_ALLOW_UNSIGNED: '0', LIANGXIANG_AUTHORITY_MODE: 'DEV_STAGING_ONLY' })
   const store = openBackendStore(paths.databasePath)
   let service: LiangxiangBackendService
-  try { service = new LiangxiangBackendService({ store, config, clock }); service.ensureActiveCase() }
+  try { service = new LiangxiangBackendService({ store, config, clock, singlePoolRehearsal: env.LIANGXIANG_REHEARSAL_SINGLE_POOL === '1' }); service.ensureActiveCase() }
   catch (error) { store.close(); throw error }
   let api: ReturnType<typeof createBackendHttpApi>
   try { api = createBackendHttpApi({ service, store, allowUnsigned: false,

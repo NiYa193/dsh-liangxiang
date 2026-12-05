@@ -9,8 +9,8 @@ import { createBackendFixture } from './helpers/backend.ts'
 const cleanups: Array<() => Promise<void>> = []
 afterEach(async () => { for (const close of cleanups.splice(0).reverse()) await close(); vi.useRealTimers(); vi.restoreAllMocks() })
 const START = Date.UTC(2026, 7, 16, 1)
-async function setup(signed = false) {
-  const fixture = createBackendFixture({}, START)
+async function setup(signed = false, singlePool = false) {
+  const fixture = createBackendFixture({}, START, singlePool)
   const api = createBackendHttpApi({ service: fixture.service, store: fixture.store,
     voteRateLimitPerMinute: 0, allowUnsigned: !signed, log: () => undefined })
   await new Promise<void>(resolve => api.server.listen(0, '127.0.0.1', resolve))
@@ -39,9 +39,9 @@ function headers(id: string | CommunityKeypair, method = 'GET', path = '/v1/mark
     [SIGNATURE_HEADER]: signRequest({ privateKeyPem: id.privateKeyPem, method, path,
       timestamp, body, installationId: id.installationId }), 'content-type': 'application/json' }
 }
-async function firstEvent(base: string, identity: string | CommunityKeypair): Promise<{ event: MarketStreamEvent, cancel: () => void }> {
+async function firstEvent(base: string, identity: string | CommunityKeypair, capabilities: Record<string, string> = {}): Promise<{ event: MarketStreamEvent, cancel: () => void }> {
   const controller = new AbortController()
-  const response = await fetch(`${base}/v1/events`, { headers: headers(identity, 'GET', '/v1/events'), signal: controller.signal })
+  const response = await fetch(`${base}/v1/events`, { headers: { ...headers(identity, 'GET', '/v1/events'), ...capabilities }, signal: controller.signal })
   expect(response.status).toBe(200)
   expect(response.headers.get('content-type')).toContain('text/event-stream')
   const reader = response.body!.getReader()
@@ -59,6 +59,19 @@ async function firstEvent(base: string, identity: string | CommunityKeypair): Pr
 }
 
 describe('market HTTP authority and cloud stream', () => {
+  it('negotiates the daily pool separately for simultaneous signed modern and legacy event subscribers', async () => {
+    const h = await setup(true, true)
+    const user = h.enroll('pool-protocol-owner', 100)
+    const oldStream = await firstEvent(h.base, user)
+    try {
+      const modern = await firstEvent(h.base, user, {'x-liangxiang-market-schedule':'liangxiang-market-single-v1'})
+      try {
+        expect(oldStream.event.market_state?.market).toBeNull()
+        expect(modern.event.market_state?.market?.batches).toHaveLength(1)
+        expect(oldStream.event.market_state?.wallet).toEqual(modern.event.market_state?.wallet)
+      } finally { modern.cancel() }
+    } finally { oldStream.cancel() }
+  })
   it('refreshes a same-case initial frame after a business-clock cutoff within one wall second', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     const h = await setup()

@@ -1332,7 +1332,8 @@ export function Panel(props: PanelProps): ReactElement {
                     <strong style={{ fontSize: '11px' }}>{UTILITY_HOME_LABEL}</strong>
                     <span style={{ fontSize: '10px', color: color.textSecondary }}>liang.today</span>
                   </button>
-                  <div data-liangxiang-day-end-control="" style={{ position: 'relative', minWidth: 0, height: '48px' }}>
+                  <div data-liangxiang-day-end-control="" style={{ position: 'relative', display: 'flex', minWidth: 0, height: '48px', boxSizing: 'border-box',
+                    border: `1px solid ${color.border}`, borderRadius: 8, background: state.dayEnd?.enabled ? `color-mix(in srgb, ${color.brand} 7%, ${color.bgLayer})` : color.bgLayer }}>
                     <button
                       type="button"
                       data-liangxiang-utility-action="day-end"
@@ -1342,7 +1343,7 @@ export function Panel(props: PanelProps): ReactElement {
                       aria-describedby="liangxiang-day-end-hint"
                       disabled={dayEndPending || !state.dayEnd?.available}
                       onClick={onDayEndToggle}
-                      style={{ width: '100%', height: '100%' }}
+                      style={{ flex: 1, height: '100%', minHeight: 0, border: 0, paddingInline: '5px 0', background: 'transparent' }}
                     >
                       <HeavenHearIcon size={19} />
                       <strong style={{ fontSize: '11px', whiteSpace: 'nowrap' }}>定时上香</strong>

@@ -79,11 +79,11 @@ describe('readable official market chart, independent of the header illustration
   })
   it('places a bounded point tooltip on either side of mouse, keyboard and touch positions without escaping the plot', () => {
     for (const width of [240, 360, 760]) for (const height of [140, 272]) for (const x of [0, width / 2, width]) for (const y of [0, height / 2, height]) {
-      const tip = marketTooltipPosition({ x, y, width, height })
+      const tip = marketTooltipPosition({ x, y, width, height }, 94)
       expect(tip.left).toBeGreaterThanOrEqual(8)
       expect(tip.left + tip.width).toBeLessThanOrEqual(width - 8)
       expect(tip.top).toBeGreaterThanOrEqual(8)
-      expect(tip.top + 80).toBeLessThanOrEqual(height - 8)
+      expect(tip.top + 94).toBeLessThanOrEqual(height - 8)
     }
   })
   it('compacts BigInt bubble volume without inventing unknown directional counts', () => {

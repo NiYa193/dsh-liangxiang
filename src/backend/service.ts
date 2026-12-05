@@ -88,6 +88,8 @@ import { MARKET_CANDLE_INTERVAL_MS, parseMarketCandleInterval, type MarketCandle
 class DuplicateRequestSignal extends Error {}
 
 export interface BackendServiceDeps {
+  /** Only the isolated rehearsal entry opts new business days into the single pool. */
+  singlePoolRehearsal?: boolean
   store: BackendStore
   config: BackendConfig
   clock?: Clock
@@ -115,7 +117,7 @@ export class LiangxiangBackendService {
     this.clock = deps.clock ?? systemClock
     this.dates = createBusinessDateProvider(deps.config.timezone)
     this.warn = deps.warn ?? ((message) => console.warn(message))
-    this.marketLedger = new MarketLedger(this.store, this.dates.timezone)
+    this.marketLedger = new MarketLedger(this.store, this.dates.timezone, deps.singlePoolRehearsal)
     this.marketLedger.assertSupportedOpenMarkets()
     this.marketLedger.assertTokenThreshold(this.config.tokenPerIncense, this.businessDate())
     this.marketLedger.initializeWallets(this.businessDate(), this.clock.now())
@@ -737,12 +739,12 @@ export class LiangxiangBackendService {
     }
   }
 
-  setMarketPosition(installationId: string, request: MarketPositionRequest, now = this.clock.now()): MarketPositionResponse {
+  setMarketPosition(installationId: string, request: MarketPositionRequest, now = this.clock.now(), supportsSingle = true): MarketPositionResponse {
     const caseRow = this.ensureActiveCase(now)
     return this.store.transaction(() => {
       this.marketLedger.advance(now)
       this.ensureRow(installationId, caseRow, now)
-      return this.marketLedger.setPosition(installationId, request, caseRow, now)
+      return this.marketLedger.setPosition(installationId, request, caseRow, now, supportsSingle)
     })
   }
 

@@ -1,5 +1,5 @@
 import { marketClass } from './market-motion-style.ts'
-import { memo, useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactElement } from 'react'
+import { memo, useLayoutEffect, useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactElement } from 'react'
 import { MARKET_CANDLE_INTERVAL_MS, type MarketCandle, type MarketState, type MarketBatchId } from '../../shared/market-v1.ts'
 import { PLUGIN_VERSION } from '../../shared/index.ts'
 import { chartRange, marketRatioLabel, marketTime, marketTooltipPosition, pointRatio, sideLabel } from './chart-model.ts'
@@ -89,6 +89,18 @@ export const MarketChart = memo(function MarketChart({ state, candles, animated,
   const [mode, setMode] = useState<'tide' | 'candles'>(initialMode)
   const [special, setSpecial] = useState<string | null>(null)
   const [tip, setTip] = useState<{ x: number; y: number; width: number; height: number; keyboard?: boolean } | null>(null)
+  const tooltip = useRef<HTMLDivElement>(null)
+  const [tipHeight, setTipHeight] = useState(80)
+  const tipVisible = tip !== null
+  useLayoutEffect(() => {
+    const element = tooltip.current
+    if (!element) return
+    const measure = () => setTipHeight(Math.ceil(element.getBoundingClientRect().height))
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [tipVisible])
   const [size, setSize] = useState({ width: WIDTH, height: HEIGHT })
   const [viewport, setViewport] = useState<ChartViewport | null>(null)
   const box = useRef<HTMLDivElement>(null)
@@ -120,6 +132,7 @@ export const MarketChart = memo(function MarketChart({ state, candles, animated,
     return () => { observer.disconnect(); element.removeEventListener('wheel', onWheel); stopWheel() }
   }, [])
   const market = state.market
+  const single = market?.batches.length === 1
   const timezone = market?.timezone ?? 'UTC'
   const dates = useMemo(() => createBusinessDateProvider(timezone), [timezone])
   const businessDate = market?.business_date ?? dates.businessDateOf(state.server_time)
@@ -335,8 +348,8 @@ export const MarketChart = memo(function MarketChart({ state, candles, animated,
         <g clipPath="url(#liangxiang-market-price-clip)">
           {market && [
             { from: day.from, until: market.batches[0]!.opens_at, kind: 'before', label: '开盘前' },
-            ...market.batches.flatMap(batch => [{ from: batch.opens_at, until: batch.locks_at, kind: 'open', label: `${marketBatchName(batch.batch)}投入` }, { from: batch.locks_at, until: batch.reference_at, kind: 'locked', label: `${marketBatchName(batch.batch)}锁仓定梁` }]),
-            { from: market.batches[2]!.reference_at, until: day.until, kind: 'closing', label: '尾盘打梁' },
+            ...market.batches.flatMap(batch => [{ from: batch.opens_at, until: batch.locks_at, kind: 'open', label: `${marketBatchName(batch.batch, single)}投入` }, { from: batch.locks_at, until: batch.reference_at, kind: 'locked', label: `${marketBatchName(batch.batch, single)}锁仓定梁` }]),
+            { from: market.batches[market.batches.length - 1]!.reference_at, until: market.closes_at, kind: 'closing', label: '尾盘打梁' },
           ].filter(phase => phase.until > from && phase.from < until).map(phase => <rect key={`${phase.kind}-${phase.from}`} data-liangxiang-market-phase={phase.kind} role="img" aria-label={`${phase.label}：${marketTime(phase.from, timezone)}—${phase.until === day.until ? '24:00' : marketTime(phase.until, timezone)}`} x={x(Math.max(from, phase.from))} y={TOP} width={Math.max(0, x(Math.min(until, phase.until)) - x(Math.max(from, phase.from)))} height="3" fill={phase.kind === 'open' ? INK : phase.kind === 'locked' ? GOLD : SLATE} fillOpacity={phase.kind === 'open' ? '.3' : phase.kind === 'locked' ? '.24' : '.12'} />)}
           {gaps.map(gap => <g key={gap.from} role="img" aria-label="此段未记录，走势不连线"><rect x={x(gap.from)} y={TOP} width={Math.max(0, x(gap.until) - x(gap.from))} height={plotHeight} fill="url(#liangxiang-market-gap-fill)" data-liangxiang-market-gap="" />{x(gap.until) - x(gap.from) >= 45 && <text x={(x(gap.from) + x(gap.until)) / 2} y={TOP + 18} textAnchor="middle" fill={LIGHT_INK} fontSize="11">未记录</text>}</g>)}
           {mode === 'tide' ? <TideLayer candles={rawVisible} from={from} until={until} min={range.min} max={range.max} observedAt={observedUntil} animated={animated} layout={layout} sourceIntervalMs={candlesIntervalMs} /> : <CandleLayer candles={visible} from={from} until={until} min={range.min} max={range.max} observedAt={observedUntil} layout={layout} sourceIntervalMs={candlesIntervalMs} />}
@@ -347,45 +360,9 @@ export const MarketChart = memo(function MarketChart({ state, candles, animated,
           })}
           {latest && latestInRange && <circle data-liangxiang-market-current-point="" data-at={latest.at} data-ratio={latest.ratio} data-source={latest.source} cx={x(latest.at)} cy={y(latest.ratio)} r="3" fill={GOLD} stroke={PAPER} strokeWidth="1.4" role="img" aria-label={latestLabel}><title>{latestLabel}</title></circle>}
           {selected && (hover !== null || pinned !== null) && <line x1={x(midpoint(selected, observedUntil, candlesIntervalMs))} x2={x(midpoint(selected, observedUntil, candlesIntervalMs))} y1={TOP} y2={layout.bottom} stroke={INK} strokeDasharray="2 3" opacity=".6" />}
-          {(() => {
-          const labels: Array<{ x: number, y: number, width: number }> = []
-          const tide = mode === 'tide' ? marketTideSegments(rawVisible, observedUntil, candlesIntervalMs) : []
-          return market?.batches.map(batch => {
-            const position = batch.position
-            if (!position || position.submitted_at < from || position.submitted_at > until || position.submitted_at > observedUntil) return null
-            // A position has an authoritative time, not an execution price.
-            // Attach it to its recorded candle close / tide sample, never a
-            // fabricated intraminute ratio or a point floating under the line.
-            const records = mode === 'tide' ? rawVisible : visible
-            const endsAt = (c: MarketCandle): number => 'until' in c ? (c as MarketDisplayCandle).until : c.at + candlesIntervalMs
-            const record = records.find(c => position.submitted_at >= c.at && position.submitted_at < endsAt(c))
-              ?? records.find(c => position.submitted_at === observedUntil && c.at <= observedUntil && endsAt(c) >= observedUntil)
-            if (!record || record.close === null) return null
-            const sampled = mode === 'tide' ? tide.map(segment => marketTideSampleAt(segment, position.submitted_at)).find(point => point !== null) : null
-            if (mode === 'tide' && !sampled) return null
-            const chartAt = position.submitted_at, cx = x(chartAt), cy = y(sampled?.ratio ?? record.close)
-            const recordX = mode === 'tide' ? cx : x(midpoint(record, observedUntil, candlesIntervalMs))
-            const label = `${marketBatchName(batch.batch).slice(0, 1)}·${sideLabel(position.side)}${formatMarketIncense(position.amount)}`
-            const width = Math.max(44, label.length * 6.5 + 12), labelX = Math.max(LEFT + 2, Math.min(LEFT + plotWidth - width - 2, cx + 9))
-            const preferredY = cy + (position.side === 'long' ? -22 : 24)
-            const labelY = [0,-21,21,-42,42].map(offset => Math.max(TOP + 14, Math.min(layout.bottom - 8, preferredY + offset)))
-              .find(candidate => labels.every(old => labelX + width + 8 < old.x || labelX > old.x + old.width + 8 || candidate + 7 < old.y - 12 || candidate - 12 > old.y + 7))
-              ?? Math.max(TOP + 14, Math.min(layout.bottom - 8, preferredY))
-            labels.push({ x: labelX, y: labelY, width })
-            const markerColor = position.side === 'long' ? VERMILION : SLATE
-            const description = `${marketBatchName(batch.batch)} · 最近投入/调整 ${marketTime(position.submitted_at, timezone)}\n做${sideLabel(position.side)}${formatMarketIncense(position.amount)}炷 · ${marketTime(batch.reference_at, timezone)}定梁\n本段收梁位${marketRatioLabel(record.close)}，不是成交价\n${marketBatchName(batch.batch)}当前池：多${formatMarketIncense(batch.long_incense)} / 空${formatMarketIncense(batch.short_incense)}`
-            return <g key={batch.batch} data-liangxiang-market-position-marker={batch.batch} data-at={position.submitted_at} data-chart-at={chartAt} data-ratio={sampled?.ratio ?? record.close} data-record-ratio={record.close} data-side={position.side} role="img" aria-label={description}>
-              {recordX !== cx && <line data-liangxiang-market-position-record-link="" x1={recordX} x2={cx} y1={y(record.close)} y2={cy} stroke={markerColor} strokeWidth="1.4" />}
-              <polyline data-liangxiang-market-position-leader="" points={`${cx},${cy} ${labelX - 3},${cy} ${labelX - 3},${labelY - 4} ${labelX + 4},${labelY - 4}`} fill="none" stroke={markerColor} strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-              <circle cx={cx} cy={cy} r="9" fill="transparent" />
-              <circle data-liangxiang-market-position-anchor="" cx={cx} cy={cy} r={batch.batch === selectedBatch ? 5 : 4} fill={markerColor} stroke={PAPER} strokeWidth="2" />
-              <text x={labelX + 4} y={labelY} fill={INK} fontSize="10" fontWeight={batch.batch === selectedBatch ? '700' : '500'} paintOrder="stroke" stroke={PAPER} strokeWidth="3" strokeLinejoin="round">{position.side === 'long' ? '↗ ' : '↘ '}{label}</text>
-              <rect x={labelX} y={labelY - 16} width={width + 8} height="28" fill="transparent" />
-            </g>
-          })
-        })()}
+
         </g>
-        {market?.batches.filter(batch => batch.reference_at >= from && batch.reference_at <= until).map(batch => <text key={batch.batch} x={x(batch.reference_at)} y="15" textAnchor="middle" fill={LIGHT_INK} fontSize="11">{marketBatchName(batch.batch)}{size.width < 560 ? '' : ` · ${marketTime(batch.reference_at, timezone)}定梁`}</text>)}
+        {market?.batches.filter(batch => batch.reference_at >= from && batch.reference_at <= until).map(batch => <text key={batch.batch} x={x(batch.reference_at)} y="15" textAnchor="middle" fill={LIGHT_INK} fontSize="11">{marketBatchName(batch.batch, single)}{size.width < 560 ? '' : ` · ${marketTime(batch.reference_at, timezone)}定梁`}</text>)}
         <g clipPath="url(#liangxiang-market-volume-clip)">{visible.filter(c => c.volume > 0).map(c => {
           const cx = x(midpoint(c, observedUntil, candlesIntervalMs)), h = c.volume / maxVolume * volumeHeight
           const width = candleWidth(c.until - c.at)
@@ -400,9 +377,47 @@ export const MarketChart = memo(function MarketChart({ state, candles, animated,
         <g data-liangxiang-market-direction-legend="" role="img" aria-label="量带：夯／拉" transform={`translate(${size.width - RIGHT / 2},${volumeY + volumeHeight / 2})`} pointerEvents="none" fill={LIGHT_INK} fontSize="11">
           <circle cx="-23" r="2.5" fill={VERMILION} /><text x="-16" y="4">夯</text><circle cx="8" r="2.5" fill={SLATE} /><text x="15" y="4">拉</text>
         </g>
+          {(() => {
+          const labels: Array<{ x: number, y: number, width: number }> = []
+          const tide = mode === 'tide' ? marketTideSegments(rawVisible, observedUntil, candlesIntervalMs) : []
+          return market?.batches.map(batch => {
+            const position = batch.position
+            if (!position || position.submitted_at < from || position.submitted_at > until || position.submitted_at > observedUntil) return null
+            // A position has an authoritative time, not an execution price.
+            // Attach it to its recorded candle close / tide sample, never a
+            // fabricated intraminute ratio or a point floating under the line.
+            const records = mode === 'tide' ? rawVisible : visible
+            const endsAt = (c: MarketCandle): number => 'until' in c ? (c as MarketDisplayCandle).until : c.at + candlesIntervalMs
+            const record = records.find(c => position.submitted_at >= c.at && position.submitted_at < endsAt(c))
+              ?? records.find(c => position.submitted_at === observedUntil && c.at <= observedUntil && endsAt(c) >= observedUntil)
+            if (mode === 'candles' && record?.close == null) return null
+            const sampled = mode === 'tide' ? tide.map(segment => marketTideSampleAt(segment, position.submitted_at)).find(point => point !== null) : null
+            const ratio = mode === 'tide' ? sampled?.ratio : record?.close
+            const missing = ratio == null
+            const chartAt = position.submitted_at, cx = x(chartAt), cy = missing ? volumeY + volumeHeight + 6 : y(ratio)
+            const recordX = mode === 'tide' || !record ? cx : x(midpoint(record, observedUntil, candlesIntervalMs))
+            const label = `${marketBatchName(batch.batch, single).slice(0, 1)}·${sideLabel(position.side)}${formatMarketIncense(position.amount)}`
+            const width = Math.max(44, label.length * 6.5 + 12), labelX = Math.max(LEFT + 2, Math.min(LEFT + plotWidth - width - 2, cx + 9))
+            const preferredY = missing ? cy + 3 : cy + (position.side === 'long' ? -22 : 24)
+            const labelY = [0,-21,21,-42,42].map(offset => Math.max(TOP + 14, Math.min(missing ? cy + 3 : layout.bottom - 8, preferredY + offset)))
+              .find(candidate => labels.every(old => labelX + width + 8 < old.x || labelX > old.x + old.width + 8 || candidate + 7 < old.y - 12 || candidate - 12 > old.y + 7))
+              ?? Math.max(TOP + 14, Math.min(missing ? cy + 3 : layout.bottom - 8, preferredY))
+            labels.push({ x: labelX, y: labelY, width })
+            const markerColor = position.side === 'long' ? VERMILION : SLATE
+            const description = `${marketBatchName(batch.batch, single)} · 最近投入/调整 ${marketTime(position.submitted_at, timezone)}\n做${sideLabel(position.side)}${formatMarketIncense(position.amount)}炷 · ${marketTime(batch.reference_at, timezone)}定梁\n${missing ? '此时行情未记录，空心点只标投入时间' : '本段收梁位' + marketRatioLabel(record?.close ?? null) + '，不是成交价'}\n${marketBatchName(batch.batch, single)}当前池：多${formatMarketIncense(batch.long_incense)} / 空${formatMarketIncense(batch.short_incense)}`
+            return <g key={batch.batch} clipPath={missing ? undefined : 'url(#liangxiang-market-price-clip)'} data-liangxiang-market-position-marker={batch.batch} data-at={position.submitted_at} data-chart-at={chartAt} data-missing={missing || undefined} data-ratio={ratio} data-record-ratio={record?.close} data-side={position.side} role="img" aria-label={description}>
+              {recordX !== cx && <line data-liangxiang-market-position-record-link="" x1={recordX} x2={cx} y1={cy} y2={cy} stroke={markerColor} strokeWidth="1.4" />}
+              <polyline data-liangxiang-market-position-leader="" points={`${cx},${cy} ${labelX - 3},${cy} ${labelX - 3},${labelY - 4} ${labelX + 4},${labelY - 4}`} fill="none" stroke={markerColor} strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+              <circle cx={cx} cy={cy} r="9" fill="transparent" />
+              <circle data-liangxiang-market-position-anchor="" cx={cx} cy={cy} r={batch.batch === selectedBatch ? 5 : 4} fill={missing ? PAPER : markerColor} stroke={missing ? markerColor : PAPER} strokeWidth="2" />
+              <text x={labelX + 4} y={labelY} fill={INK} fontSize="10" fontWeight={batch.batch === selectedBatch ? '700' : '500'} paintOrder="stroke" stroke={PAPER} strokeWidth="3" strokeLinejoin="round">{position.side === 'long' ? '↗ ' : '↘ '}{label}</text>
+              <rect x={labelX} y={labelY - 16} width={width + 8} height="28" fill="transparent" />
+            </g>
+          })
+        })()}
         {ticks.filter((_tick, index) => size.width >= 500 || index === 0 || index === ticks.length - 1 || index % 2 === 0).map((tick, index, shown) => <g key={tick.at} className={marketClass('time-tick')}><text x={x(tick.at)} y={size.height - 5} textAnchor={index === 0 ? 'start' : index === shown.length - 1 ? 'end' : 'middle'} fill={LIGHT_INK} fontSize="11">{tick.label}</text></g>)}
       </svg>
-      {tip && <div className={marketClass('chart-tip')} data-liangxiang-market-point-detail="" role="tooltip" aria-label={readout} style={marketTooltipPosition(tip)}>
+      {tip && <div className={marketClass('chart-tip')} data-liangxiang-market-point-detail="" role="tooltip" aria-label={readout} ref={tooltip} style={marketTooltipPosition({ ...tip, ...size }, tipHeight)}>
         {special ? special.split('\n').map((line, index) => <span key={index}>{line}</span>) : !selected ? readout : <><b>{selectedTime}</b><span>梁位{marketRatioLabel(selected.close)} · 本段上香{formatMarketIncense(selected.volume)}炷</span><span>夯{formatMarketIncense(selected.confirmed_up)} · 拉{formatMarketIncense(selected.confirmed_down)}</span>{selected.unknown_volume > 0 && <span>方向明细缺失{formatMarketIncense(selected.unknown_volume)}炷</span>}</>}
       </div>}
     </div>

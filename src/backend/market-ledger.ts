@@ -1,6 +1,6 @@
 import { DAILY_MINT_LIMIT, DAILY_VOTE_LIMIT, type IncenseQuota } from '../shared/incense-quota.ts'
 /** Server-owned cumulative wallet and three sealed pari-mutuel pools. */
-import { MARKET_BATCH_HOURS, isMarketRuleVersion, compareMarketRatios, distributeMarketPool, marketBusinessHour, validMarketReference, type MarketRuleVersion } from '../domain/market.ts'
+import { MARKET_SINGLE_RULE_VERSION, MARKET_BATCH_HOURS, isMarketRuleVersion, compareMarketRatios, distributeMarketPool, marketBusinessHour, validMarketReference, type MarketRuleVersion } from '../domain/market.ts'
 import {
   MARKET_CANDLE_INTERVAL_MS, MARKET_LEGACY_CANDLE_INTERVAL_MS, MARKET_CANDLES_PAGE_MAX, MARKET_HISTORY_PAGE_DEFAULT,
   MARKET_HISTORY_PAGE_MAX, MARKET_RULE_VERSION,
@@ -27,7 +27,7 @@ export class MarketLedger {
   private readonly statements = new Map<string, ReturnType<BackendStore['database']['prepare']>>()
   private readonly stateOwners = new WeakMap<MarketState, string>()
   private cachedRollbackVersion = -1
-  constructor(private readonly store: BackendStore, private readonly timezone: string) {
+  constructor(private readonly store: BackendStore, private readonly timezone: string, private readonly singlePool = false) {
     this.db = store.database
   }
 
@@ -185,13 +185,13 @@ export class MarketLedger {
     // A same-day operator replacement ends the one daily game, never starts a second.
     if (this.prepare('SELECT 1 FROM liang_market WHERE business_date=?').get(caseRow.business_date) !== undefined) return
     const date = caseRow.business_date
-    const opens = marketBusinessHour(date, this.timezone, MARKET_BATCH_HOURS[0][0])
+    const hours = this.singlePool ? [[9, 19, 19] as const] : MARKET_BATCH_HOURS
+    const opens = marketBusinessHour(date, this.timezone, hours[0]![0])
     const dates = createBusinessDateProvider(this.timezone)
-    const closes = businessDayEndsAt(dates, marketBusinessHour(date, this.timezone, 12))
+    const closes = this.singlePool ? marketBusinessHour(date, this.timezone, 22) : businessDayEndsAt(dates, marketBusinessHour(date, this.timezone, 12))
     const id = `market-${caseRow.id}`
     this.prepare(`INSERT INTO liang_market(id,case_id,business_date,timezone,opens_at,closes_at,status,created_at,rule_version)
-      VALUES (?,?,?,?,?,?,'open',?,?)`).run(id, caseRow.id, date, this.timezone, opens, closes, now, MARKET_RULE_VERSION)
-    const hours = MARKET_BATCH_HOURS
+      VALUES (?,?,?,?,?,?,'open',?,?)`).run(id, caseRow.id, date, this.timezone, opens, closes, now, this.singlePool ? MARKET_SINGLE_RULE_VERSION : MARKET_RULE_VERSION)
     for (let i = 0; i < hours.length; i += 1) {
       const [open, lock, reference] = hours[i]!
       // Installing after a cutoff must not invent a historical reference.
@@ -299,7 +299,7 @@ export class MarketLedger {
     }
   }
 
-  setPosition(installation: string, request: MarketPositionRequest, caseRow: CaseRow, now: number): MarketPositionResponse {
+  setPosition(installation: string, request: MarketPositionRequest, caseRow: CaseRow, now: number, supportsSingle: boolean): MarketPositionResponse {
     const payload = JSON.stringify([request.market_id, request.batch, request.side, request.amount])
     const old = this.prepare('SELECT payload,accepted,reason FROM liang_market_request WHERE installation_id=? AND request_id=?')
       .get(installation, request.request_id) as { payload: string, accepted: number, reason: string | null } | undefined
@@ -311,6 +311,7 @@ export class MarketLedger {
     const batch = market === undefined ? undefined : this.batches(market.id).find(b => b.batch === request.batch)
     let reason: string | null = null
     if (market === undefined || market.id !== request.market_id || market.status !== 'open') reason = 'market_not_open'
+    else if (market.rule_version === MARKET_SINGLE_RULE_VERSION && !supportsSingle) reason = 'market_not_open'
     else if (batch === undefined || now < batch.opens_at || now >= batch.locks_at || batch.status !== 'open') reason = 'batch_not_open'
     const prior = market === undefined ? undefined : this.position(market.id, request.batch, installation)
     const difference = request.amount - (prior?.amount ?? 0)

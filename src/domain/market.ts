@@ -2,13 +2,14 @@
 export const MARKET_LEGACY_RULE_VERSION = 'liangxiang-market-v1' as const
 export const MARKET_PREVIOUS_RULE_VERSION = 'liangxiang-market-v2' as const
 export const MARKET_RULE_VERSION = 'liangxiang-market-v3' as const
-export type MarketRuleVersion = typeof MARKET_LEGACY_RULE_VERSION | typeof MARKET_PREVIOUS_RULE_VERSION | typeof MARKET_RULE_VERSION
+export const MARKET_SINGLE_RULE_VERSION = 'liangxiang-market-single-v1' as const
+export type MarketRuleVersion = typeof MARKET_SINGLE_RULE_VERSION | typeof MARKET_LEGACY_RULE_VERSION | typeof MARKET_PREVIOUS_RULE_VERSION | typeof MARKET_RULE_VERSION
 
 /** Business hours for new markets only; persisted batches always own their deadlines. */
 export const MARKET_BATCH_HOURS = [[7, 11, 12], [12, 16, 17], [17, 21, 22]] as const
 
 export function isMarketRuleVersion(value: unknown): value is MarketRuleVersion {
-  return value === MARKET_LEGACY_RULE_VERSION || value === MARKET_PREVIOUS_RULE_VERSION || value === MARKET_RULE_VERSION
+  return value === MARKET_SINGLE_RULE_VERSION || value === MARKET_LEGACY_RULE_VERSION || value === MARKET_PREVIOUS_RULE_VERSION || value === MARKET_RULE_VERSION
 }
 
 export type MarketDirection = 'long' | 'short'

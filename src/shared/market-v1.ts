@@ -1,6 +1,11 @@
 /** Community game contract. The Linux ledger is authoritative; usage remains soft trust. */
-import { isMarketRuleVersion, type MarketRuleVersion } from '../domain/market.ts'
+import { MARKET_SINGLE_RULE_VERSION, isMarketRuleVersion, type MarketRuleVersion } from '../domain/market.ts'
 export { MARKET_RULE_VERSION, MARKET_LEGACY_RULE_VERSION, MARKET_PREVIOUS_RULE_VERSION, MARKET_BATCH_HOURS, type MarketRuleVersion } from '../domain/market.ts'
+export const MARKET_SCHEDULE_HEADER = 'x-liangxiang-market-schedule'
+export function marketForClient(state: MarketState, supportsSingle: boolean): MarketState {
+  return !supportsSingle && state.market?.rule_version === MARKET_SINGLE_RULE_VERSION
+    ? { ...state, market: null } : state
+}
 export const MARKET_SCHEMA_VERSION = 1 as const
 export const MARKET_CANDLE_INTERVAL_MS = 60_000
 export const MARKET_LEGACY_CANDLE_INTERVAL_MS = 300_000
@@ -233,14 +238,14 @@ export function parseMarketState(value: unknown): MarketState {
   let market: DailyMarket | null = null
   if (v.market !== null) {
     const m = object(v.market, 'daily market')
-    if (!isMarketRuleVersion(m.rule_version) || !Array.isArray(m.batches) || m.batches.length !== 3) throw new Error('invalid market policy')
+    if (!isMarketRuleVersion(m.rule_version) || !Array.isArray(m.batches) || m.batches.length !== (m.rule_version === MARKET_SINGLE_RULE_VERSION ? 1 : 3)) throw new Error('invalid market policy')
     const batches = m.batches.map(parseBatch)
-    if (new Set(batches.map(b => b.batch)).size !== 3) throw new Error('duplicate market batch')
+    if (new Set(batches.map(b => b.batch)).size !== batches.length || (m.rule_version === MARKET_SINGLE_RULE_VERSION && batches[0]?.batch !== 1)) throw new Error('duplicate market batch')
     market = { id: text(m.id, 'market id'), case_id: text(m.case_id, 'market case'), business_date: text(m.business_date, 'business date'),
       timezone: text(m.timezone, 'business timezone'), rule_version: m.rule_version,
       opens_at: integer(m.opens_at, 'market open'), closes_at: integer(m.closes_at, 'market close'),
       status: choice(m.status, ['open', 'closed', 'cancelled'], 'market status'), batches, close_point: nullablePoint(m.close_point) }
-    if (market.closes_at <= market.opens_at || batches.some(b => b.opens_at >= b.locks_at || b.locks_at >= b.reference_at
+    if (market.closes_at <= market.opens_at || batches.some(b => b.opens_at >= b.locks_at || (m.rule_version === MARKET_SINGLE_RULE_VERSION ? b.locks_at !== b.reference_at : b.locks_at >= b.reference_at)
       || b.reference_at >= market!.closes_at || (b.reference !== null && b.reference.case_id !== market!.case_id))
       || (market.close_point !== null && market.close_point.case_id !== market.case_id)) throw new Error('inconsistent market timeline')
   }

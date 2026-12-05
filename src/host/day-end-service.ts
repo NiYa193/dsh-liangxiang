@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { EMPTY_LOCAL_INCENSE, recordLocalIncenseVote, rollLocalIncenseDay, VOTE_COUNT_MAX } from '../domain/index.ts'
 import type { Clock } from '../shared/business-date.ts'
-import { DEFAULT_DAY_END, parseDayEndPreferences, parseDayEndState, type DayEndPersistence, type DayEndPreferences, type DayEndState, type DayEndJob } from '../shared/day-end.ts'
+import { MAX_INTERVAL_MINUTES, DEFAULT_DAY_END, parseDayEndPreferences, parseDayEndState, type DayEndPersistence, type DayEndPreferences, type DayEndState, type DayEndJob } from '../shared/day-end.ts'
 import type { LiangxiangWireState, WireVoteRequest } from '../shared/wire.ts'
 import { BackendClientError } from './backend-client.ts'
 import { AuthoritySlot } from './authority-slot.ts'
@@ -81,7 +81,13 @@ export class DayEndService extends AuthoritySlot {
 
   async setDayEndPreferences(raw: DayEndPreferences): Promise<void> {
     const preferences = parseDayEndPreferences(raw)
-    await this.save(s => ({ ...s, ...preferences, cadenceVersion: 1 }))
+    await this.save(s => {
+      const interval = preferences.schedule?.intervalMinutes
+      if (interval !== undefined && interval > MAX_INTERVAL_MINUTES && interval !== s.schedule?.intervalMinutes) {
+        throw new Error('新计划的间隔须为 1–60 分钟')
+      }
+      return { ...s, ...preferences, cadenceVersion: 1 }
+    })
   }
 
   /** Cover the 1.5s hold before it becomes a vote request. Cancellation expires. */
@@ -139,6 +145,16 @@ export class DayEndService extends AuthoritySlot {
     return () => this.stopDayEnd()
   }
 
+  private exhaustedOn: { authority: LiangHostService, date: string } | null = null
+
+  private quotaExhausted(contextDate: string): boolean {
+    const wire = this.current.getWireState()
+    if (wire.authorityAvailable && wire.businessDate === contextDate && wire.personal.quota?.vote_remaining === 0) {
+      this.exhaustedOn = { authority: this.current, date: contextDate }
+    }
+    return this.exhaustedOn?.authority === this.current && this.exhaustedOn.date === contextDate
+  }
+
   private schedule(): void {
     if (this.scheduling) return
     this.scheduling = true
@@ -179,7 +195,7 @@ export class DayEndService extends AuthoritySlot {
         delay = Math.min(delay, Math.max(0, this.periodicReadyAt - this.clock.now()))
       } else this.periodicReadyAt = 0
     }
-    const dayExhausted = !pending && wire.personal.quota?.vote_remaining === 0
+    const dayExhausted = this.quotaExhausted(timing.businessDate)
     if (dayExhausted) this.periodicReadyAt = 0
     if ((closing && done) || dayExhausted || timing.now >= timing.endsAt - STOP_BEFORE_END_MS) {
       delay = Math.max(RETRY_MS, timing.endsAt - timing.now + 1_000)
@@ -215,11 +231,11 @@ export class DayEndService extends AuthoritySlot {
     let attempted: DayEndJob | undefined
     try {
       await this.enqueue(authority, async () => {
-        if (!this.canPrepareVote(context)) return
+        if (!this.canPrepareVote(context) || this.quotaExhausted(context.businessDate)) return
         await authority.refreshNow?.()
         if (!this.canPrepareVote(context)) return
         const wire = authority.getWireState()
-        if (!wire.authorityAvailable) return
+        if (!wire.authorityAvailable || this.quotaExhausted(context.businessDate)) return
         const mode = wire.authorityMode === 'LOCAL_FAKE_DEV' ? 'local' : 'online'
         let job = this.state.jobs[mode]
         const timing = authority.dayEndTiming?.()
@@ -251,7 +267,7 @@ export class DayEndService extends AuthoritySlot {
           // reuses its ID, direction, case and count, even if preferences change.
           await this.save(s => ({ ...s, jobs: { ...s.jobs, [mode]: prepared } }))
         }
-        if (job === undefined || job.done || !this.canPrepareVote(context)) return
+        if (job === undefined || job.done || !this.canPrepareVote(context) || this.quotaExhausted(context.businessDate)) return
         // A legacy closing receipt is never replayed during the daytime.
         if (job.kind !== 'periodic' && !closing) return
         if (job.notBefore !== undefined && timing.now < job.notBefore) return

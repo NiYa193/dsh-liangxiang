@@ -225,7 +225,7 @@ test('market keeps the four-region panel, on-demand artwork, trapped focus and c
     expect(halves).toHaveLength(2)
     for (const width of halves) expect(width).toBeCloseTo(28, 0)
     const controlGap = await dialog.locator('.liangxiang-market-window-actions').evaluate(element => {
-      const [first, second] = [...element.children].map(child => child.getBoundingClientRect())
+      const [first, second] = [...element.querySelectorAll(':scope > button')].map(child => child.getBoundingClientRect())
       return second!.left - first!.right
     })
     expect(controlGap).toBeCloseTo(8, 0)
@@ -1456,4 +1456,46 @@ test('market settlement audio needs a newly confirmed positive receipt and never
   await expect(dialog.locator('[data-liangxiang-market-popover="history"] details')).toHaveCount(3)
   await page.waitForTimeout(450)
   expect(await tones()).toEqual([523, 659, 784])
+})
+
+
+test('a tide gap keeps a hollow position at the real time with no invented ratio', async ({ page }) => {
+  const data = candles().filter(c => Math.abs(c.at - (DAY + 12 * HOUR)) > 10 * MINUTE)
+  await page.route('**/liangxiang/api/market/candles?*', route => route.fulfill({ json: candlePage(route.request().url(), data) }))
+  const dialog = await openMarket(page)
+  await dialog.getByRole('button', { name:'潮汐', exact:true }).click()
+  const marker = dialog.locator('[data-liangxiang-market-position-marker="2"]')
+  await expect(marker).toHaveAttribute('data-missing','true')
+  expect(await marker.evaluate(el => {
+    const volumeClip = el.closest('svg')!.querySelector('#liangxiang-market-volume-clip rect')!
+    const axisY = Number(el.querySelector('[data-liangxiang-market-position-anchor]')!.getAttribute('cy'))
+    return axisY > Number(volumeClip.getAttribute('y')) + Number(volumeClip.getAttribute('height'))
+  })).toBe(true)
+  await expect(marker).not.toHaveAttribute('data-ratio',/.+/)
+  await expect(marker).toHaveAttribute('data-at',String(DAY + 12 * HOUR))
+  await marker.click()
+  await expect(dialog.getByRole('tooltip')).toContainText('此时行情未记录')
+})
+
+test('the single daily pool shows its own schedule and keeps keyboard selection in the only tab', async ({ page }) => {
+  const current = fixture(), market = current.market!, batch = market.batches[1]!
+  market.rule_version = 'liangxiang-market-single-v1'
+  market.opens_at = DAY + 9 * HOUR
+  market.closes_at = DAY + 22 * HOUR
+  market.batches = [{ ...batch, batch: 1, opens_at: market.opens_at, locks_at: DAY + 19 * HOUR, reference_at: DAY + 19 * HOUR }]
+  await page.route('**/liangxiang/api/market', route => route.fulfill({ json: current, headers: { 'x-liangxiang-cache-scope': 'single-sample' } }))
+  const dialog = await openMarket(page)
+  const tab = dialog.getByRole('tab')
+  await expect(tab).toHaveCount(1)
+  await expect(tab).toContainText('日盘')
+  await expect(tab).toContainText('19点封盘')
+  await tab.focus()
+  await tab.press('End')
+  await tab.press('ArrowRight')
+  await expect(tab).toBeFocused()
+  await expect(dialog.locator('[data-liangxiang-market-pool]')).toContainText('22点揭晓')
+  await dialog.locator('[data-liangxiang-market-popover-trigger="rules"]').click()
+  const rules = dialog.locator('[data-liangxiang-market-popover="rules"]')
+  await expect(rules).toContainText('每天一盘，9点开放，19点封盘')
+  await expect(rules).not.toContainText('午夜')
 })

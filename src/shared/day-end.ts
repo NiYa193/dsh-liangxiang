@@ -5,14 +5,15 @@ export const DAY_END_ACTION_VALUE = 'explicit'
 
 export interface IncenseSchedule { intervalMinutes: number, amount: number }
 export const DEFAULT_INCENSE_SCHEDULE: IncenseSchedule = { intervalMinutes: 10, amount: 100 }
-export const MAX_INTERVAL_MINUTES = 1440
+export const MAX_INTERVAL_MINUTES = 60
+const LEGACY_MAX_INTERVAL_MINUTES = 1440
 export interface DayEndPreferences { enabled: boolean, voteType: VoteType, schedule?: IncenseSchedule }
 
 export function parseIncenseSchedule(raw: unknown): IncenseSchedule {
   if (typeof raw !== 'object' || raw === null) throw new Error('无效的定时设置')
   if (Object.keys(raw).some(key => key !== 'intervalMinutes' && key !== 'amount')) throw new Error('无效的定时设置')
   const { intervalMinutes, amount } = raw as IncenseSchedule
-  if (!Number.isSafeInteger(intervalMinutes) || intervalMinutes < 1 || intervalMinutes > MAX_INTERVAL_MINUTES
+  if (!Number.isSafeInteger(intervalMinutes) || intervalMinutes < 1 || intervalMinutes > LEGACY_MAX_INTERVAL_MINUTES
     || !Number.isSafeInteger(amount) || amount < 1 || amount > VOTE_COUNT_MAX) throw new Error('间隔或炷数超出范围')
   return { intervalMinutes, amount }
 }

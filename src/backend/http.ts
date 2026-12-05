@@ -1,3 +1,4 @@
+import { MARKET_SINGLE_RULE_VERSION } from '../domain/market.ts'
 import { DAILY_VOTE_FULL } from '../shared/incense-quota.ts'
 import { OversizedBodyError, readBoundedBody } from '../shared/node-http-body.ts'
 /**
@@ -25,7 +26,7 @@ import { OversizedBodyError, readBoundedBody } from '../shared/node-http-body.ts
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { isIP } from 'node:net'
 import { randomUUID } from 'node:crypto'
-import { MARKET_CANDLE_INTERVAL_MS, parseMarketCandleInterval, parseMarketPositionRequest, type MarketStreamEvent, type MarketState } from '../shared/market-v1.ts'
+import { MARKET_SCHEDULE_HEADER, marketForClient, MARKET_CANDLE_INTERVAL_MS, parseMarketCandleInterval, parseMarketPositionRequest, type MarketStreamEvent, type MarketState } from '../shared/market-v1.ts'
 import { legacyLiangziView, legacyLiangziHistory } from './liangzi-compat.ts'
 import { LegacyWalletUpgradeRequiredError, WALLET_MIN_CLIENT_VERSION, legacyWalletView } from './legacy-wallet.ts'
 import { LIANGZI_POLICY_VERSION, VOTE_COUNT_MAX } from '../domain/index.ts'
@@ -189,6 +190,7 @@ export function createBackendHttpApi(options: BackendHttpOptions): BackendHttpAp
   const expectedEvents = new ExpectedEventSampler(log)
   const epoch = randomUUID()
   interface Stream {
+    supportsSingle: boolean
     installation: string
     res: ServerResponse
     revision: number
@@ -248,14 +250,16 @@ export function createBackendHttpApi(options: BackendHttpOptions): BackendHttpAp
         event.snapshot = frame.snapshot
         if (frame.candle !== undefined) { event.candle = frame.candle; event.candle_interval_ms = MARKET_CANDLE_INTERVAL_MS }
       }
-      if (stream.personal !== personal) event.market_state = initial ?? frame.state(stream.installation, stream.state)
+      if (stream.personal !== personal) {
+        stream.state = initial ?? frame.state(stream.installation, stream.state)
+        event.market_state = marketForClient(stream.state, stream.supportsSingle)
+      }
       if (event.snapshot !== undefined || event.market_state !== undefined) {
         const text = `id: ${epoch}:${event.revision}\nevent: state\ndata: ${JSON.stringify(event)}\n\n`
         if (!stream.res.write(text)) stream.blockedAt = now
         stream.revision = event.revision
         stream.global = frame.global
         stream.personal = `${frame.marketVersion}:${event.market_state?.wallet.version ?? walletVersion}`
-        if (event.market_state !== undefined) stream.state = event.market_state
         stream.heartbeat = now
       } else if (now - stream.heartbeat >= 25_000) {
         if (!stream.res.write(': heartbeat\n\n')) stream.blockedAt = now
@@ -711,7 +715,7 @@ export function createBackendHttpApi(options: BackendHttpOptions): BackendHttpAp
       res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8',
         'cache-control': 'no-cache, no-transform', connection: 'keep-alive', 'x-accel-buffering': 'no' })
       res.flushHeaders()
-      const stream: Stream = { installation: installationId, res, revision: 0, global: '', personal: '', heartbeat: Date.now(), blockedAt: null }
+      const stream: Stream = { supportsSingle: headerValue(req, MARKET_SCHEDULE_HEADER) === MARKET_SINGLE_RULE_VERSION, installation: installationId, res, revision: 0, global: '', personal: '', heartbeat: Date.now(), blockedAt: null }
       streams.add(stream)
       res.once('close', () => closeStream(stream))
       res.on('drain', () => { stream.blockedAt = null })
@@ -731,7 +735,7 @@ export function createBackendHttpApi(options: BackendHttpOptions): BackendHttpAp
         writeError(res, 400, 'invalid_request', 'market state does not accept query parameters')
         return
       }
-      writeJson(res, 200, service.marketState(installationId))
+      writeJson(res, 200, marketForClient(service.marketState(installationId), headerValue(req, MARKET_SCHEDULE_HEADER) === MARKET_SINGLE_RULE_VERSION))
       return
     }
     if (path === `${BACKEND_API_PREFIX}/market/history` || path === `${BACKEND_API_PREFIX}/market/candles`) {
@@ -782,7 +786,9 @@ export function createBackendHttpApi(options: BackendHttpOptions): BackendHttpAp
           }
           marketLimiter.consume(installationId, 1, Date.now(), null)
         }
-        writeJson(res, 200, service.setMarketPosition(installationId, intent))
+        const supportsSingle = headerValue(req, MARKET_SCHEDULE_HEADER) === MARKET_SINGLE_RULE_VERSION
+        const result = service.setMarketPosition(installationId, intent, undefined, supportsSingle)
+        writeJson(res, 200, { ...result, state: marketForClient(result.state, supportsSingle) })
       }
       catch (error) { writeValidationError(res, error) }
       return
