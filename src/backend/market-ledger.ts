@@ -1,3 +1,4 @@
+import { DAILY_MINT_LIMIT, DAILY_VOTE_LIMIT, type IncenseQuota } from '../shared/incense-quota.ts'
 /** Server-owned cumulative wallet and three sealed pari-mutuel pools. */
 import { MARKET_BATCH_HOURS, isMarketRuleVersion, compareMarketRatios, distributeMarketPool, marketBusinessHour, validMarketReference, type MarketRuleVersion } from '../domain/market.ts'
 import {
@@ -110,6 +111,18 @@ export class MarketLedger {
     return this.walletRow(installation)!
   }
 
+  dailyQuota(installation: string, date: string): IncenseQuota {
+    const totals = this.prepare(`WITH owners(id) AS (
+      SELECT ? UNION SELECT installation_id FROM incense_quota_binding WHERE device_fingerprint=(
+        SELECT device_fingerprint FROM incense_quota_binding WHERE installation_id=?))
+      SELECT COALESCE(SUM(d.used_incense + d.spent_before_reset),0) used, COALESCE(SUM(c.minted_incense),0) minted FROM owners
+      LEFT JOIN daily_incense_state d ON d.installation_id=owners.id AND d.business_date=?
+      LEFT JOIN incense_wallet_cursor c ON c.installation_id=owners.id AND c.business_date=?`)
+      .get(installation, installation, date, date) as { used: number, minted: number }
+    return { vote_remaining: Math.max(0, DAILY_VOTE_LIMIT - totals.used),
+      mint_remaining: Math.max(0, DAILY_MINT_LIMIT - totals.minted) }
+  }
+
   syncClaim(row: IncenseRow, now: number, kind = 'incense'): void {
     const wallet = this.ensureWallet(row.installation_id, row.business_date, row.token_per_incense, now)
     this.prepare(`INSERT OR IGNORE INTO incense_wallet_cursor
@@ -121,9 +134,12 @@ export class MarketLedger {
     if (wallet.token_per_incense !== row.token_per_incense) throw new Error('wallet token threshold changed without migration')
     const total = wallet.token_remainder + delta
     if (!Number.isSafeInteger(total)) throw new Error('wallet token amount exceeds safe integer range')
-    const minted = Math.floor(total / wallet.token_per_incense)
+    const room = this.dailyQuota(row.installation_id, row.business_date).mint_remaining
+    const minted = Math.min(room, Math.floor(total / wallet.token_per_incense))
+    // A cap consumes the whole observed prefix. Never carry discarded over-quota Tokens into tomorrow.
+    const remainder = room === 0 ? wallet.token_remainder : minted === room ? 0 : total % wallet.token_per_incense
     const credited = this.prepare(`UPDATE incense_wallet SET available=available+?, token_remainder=?, version=version+1,updated_at=?
-      WHERE installation_id=? AND available+frozen+?<=9007199254740991`).run(minted, total % wallet.token_per_incense, now, row.installation_id, minted)
+      WHERE installation_id=? AND available+frozen+?<=9007199254740991`).run(minted, remainder, now, row.installation_id, minted)
     if (Number(credited.changes) !== 1) throw new WireError('claim', 'wallet capacity exceeded')
     this.prepare(`UPDATE incense_wallet_cursor SET claimed_tokens=?,minted_incense=minted_incense+?
       WHERE installation_id=? AND business_date=?`).run(row.claimed_effective_tokens, minted, row.installation_id, row.business_date)

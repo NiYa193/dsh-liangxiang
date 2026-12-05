@@ -39,6 +39,7 @@ import {
   type VoteRejectionReason,
   type VoteType,
 } from '../domain/index.ts'
+import { parseIncenseQuota, type IncenseQuota } from './incense-quota.ts'
 import { WireError } from './wire.ts'
 import { parseMarketWallet, type MarketWallet } from './market-v1.ts'
 
@@ -176,6 +177,7 @@ export interface V1Case {
 
 /** Authoritative personal daily spend state (backend-owned). */
 export interface V1PersonalState {
+  quota?: IncenseQuota
   /** Cumulative server wallet. Daily usage and daily spending remain separate. */
   wallet?: MarketWallet
   /** Internal bootstrap reconciliation only; never a separate product row. */
@@ -525,6 +527,7 @@ export function parseV1PersonalState(raw: unknown, field = 'authoritative_person
   }
   return {
     ...(wallet === undefined ? {} : { wallet }),
+    ...(record.quota === undefined ? {} : { quota: parseIncenseQuota(record.quota) }),
     business_date: requireBusinessDate(record.business_date, `${field}.business_date`),
     claimed_effective_tokens: claimed,
     ...(starter === undefined ? {} : { starter_tokens: starter }),

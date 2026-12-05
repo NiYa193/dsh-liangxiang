@@ -1,3 +1,4 @@
+import { DAILY_VOTE_FULL } from '../shared/incense-quota.ts'
 /**
  * The authoritative Liangxiang service (A3 / DEV_STAGING_ONLY).
  *
@@ -1183,7 +1184,10 @@ export class LiangxiangBackendService {
     const remaining = legacyDaily
       ? legacyDailyPersonal(this.personalState(installationId, target, now)).remaining_incense
       : this.remainingFor(installationId, target)
-    const spent = clampVoteSpend(requestedCount, remaining, maxSpend)
+    const quota = this.marketLedger.dailyQuota(installationId, target.business_date)
+    if (quota.vote_remaining === 0) return this.recordRejectedRequest(installationId, intent, activeCase,
+      requestedCount, now, 'invalid_intent', DAILY_VOTE_FULL)
+    const spent = clampVoteSpend(requestedCount, remaining, Math.min(maxSpend, quota.vote_remaining))
     if (spent < 1) {
       return this.recordRejectedRequest(
         installationId,
@@ -1425,6 +1429,7 @@ export class LiangxiangBackendService {
       starter_tokens: row?.starter_tokens ?? 0,
       claim_source: CLAIM_SOURCE_HOST_OBSERVED,
       claim_verified: false,
+      quota: this.marketLedger.dailyQuota(installationId, caseRow.business_date),
       earned_incense: this.marketLedger.mintedToday(installationId, caseRow.business_date),
       used_incense: used,
       remaining_incense: wallet.available_incense,

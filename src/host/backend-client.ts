@@ -60,7 +60,7 @@ export class BackendClientError extends Error {
   readonly status: number | null
   readonly code: string | null
 
-  constructor(message: string, status: number | null = null, code: string | null = null) {
+  constructor(message: string, status: number | null = null, code: string | null = null, readonly retryAfterMs = 0) {
     super(message)
     this.name = 'BackendClientError'
     this.status = status
@@ -167,10 +167,12 @@ export function createBackendClient(options: BackendClientOptions): BackendClien
       const payload = await response.json().catch(() => undefined)
       if (!accepted) {
         const code = extractErrorCode(payload)
+        const seconds = Number(response.headers?.get('retry-after'))
         throw new BackendClientError(
           `backend ${init.method} ${path} failed with HTTP ${response.status}${code === null ? '' : ` (${code})`}`,
           response.status,
           code,
+          Number.isSafeInteger(seconds) && seconds > 0 ? Math.min(seconds, 86_400) * 1_000 : 0,
         )
       }
       return payload

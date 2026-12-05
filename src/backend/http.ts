@@ -1,3 +1,4 @@
+import { DAILY_VOTE_FULL } from '../shared/incense-quota.ts'
 import { OversizedBodyError, readBoundedBody } from '../shared/node-http-body.ts'
 /**
  * `/v1` HTTP surface over node:http.
@@ -27,7 +28,7 @@ import { randomUUID } from 'node:crypto'
 import { MARKET_CANDLE_INTERVAL_MS, parseMarketCandleInterval, parseMarketPositionRequest, type MarketStreamEvent, type MarketState } from '../shared/market-v1.ts'
 import { legacyLiangziView, legacyLiangziHistory } from './liangzi-compat.ts'
 import { LegacyWalletUpgradeRequiredError, WALLET_MIN_CLIENT_VERSION, legacyWalletView } from './legacy-wallet.ts'
-import { LIANGZI_POLICY_VERSION } from '../domain/index.ts'
+import { LIANGZI_POLICY_VERSION, VOTE_COUNT_MAX } from '../domain/index.ts'
 import { formatLiangPosition } from '../domain/index.ts'
 import { PLUGIN_VERSION, SERVER_BUILD } from '../shared/index.ts'
 import { WireError } from '../shared/wire.ts'
@@ -45,6 +46,7 @@ import {
   parseV1AdmissionClaimRequest,
   parseV1TokenClaimRequest,
   parseV1VoteRequest,
+  type V1PersonalState,
   type V1ErrorBody,
   type V1ErrorCode,
 } from '../shared/backend-v1.ts'
@@ -98,7 +100,8 @@ function writeError(res: ServerResponse, status: number, code: V1ErrorCode, mess
 
 
 /** HTTP status for a rejected-but-valid vote outcome. */
-function statusForRejection(reason: string): number {
+function statusForRejection(reason: string, message: string): number {
+  if (reason === 'invalid_intent' && message === DAILY_VOTE_FULL) return 409
   if (reason === 'idempotency_conflict') return 409
   if (reason === 'insufficient_incense') return 409
   if (reason === 'stale_case' || reason === 'case_not_active') return 409
@@ -173,6 +176,12 @@ export function createBackendHttpApi(options: BackendHttpOptions): BackendHttpAp
   const log = options.log ?? ((message: string) => console.log(message))
   const voteRateLimitMaxKeys = options.voteRateLimitMaxKeys ?? DEFAULT_VOTE_RATE_LIMIT_MAX_KEYS
   const voteLimiter = new VoteRateLimiter(voteRateLimitPerMinute, voteRateLimitMaxKeys)
+  function attachVoteBudget(personal: V1PersonalState, installation: string): void {
+    if (personal.quota === undefined) return
+    const now = options.voteClock?.now() ?? Date.now()
+    personal.quota.vote_available_now = Math.min(VOTE_COUNT_MAX,
+      voteLimiter.peek(installation, now, store.lastAcceptedVoteAt(installation)))
+  }
   const marketLimiter = new VoteRateLimiter(60, voteRateLimitMaxKeys)
   const identityLimiter = new IdentityRateLimiter()
   const publicReadLimiter = new VoteRateLimiter(120, 4096)
@@ -673,6 +682,7 @@ export function createBackendHttpApi(options: BackendHttpOptions): BackendHttpAp
     if (path === `${BACKEND_API_PREFIX}/bootstrap`) {
       try {
         const response = service.bootstrap(installationId, undefined, headerValue(req, WALLET_CAPABILITY_HEADER) === WALLET_CAPABILITY_VERSION)
+        attachVoteBudget(response.authoritative_personal_state, installationId)
         const bootstrap = headerValue(req, WALLET_CAPABILITY_HEADER) === WALLET_CAPABILITY_VERSION ? response : legacyWalletView(response)
         writeJson(res, 200, headerValue(req, LIANGZI_POLICY_HEADER) === LIANGZI_POLICY_VERSION ? bootstrap : legacyLiangziView(bootstrap))
       } catch (error) { writeValidationError(res, error) }
@@ -682,6 +692,7 @@ export function createBackendHttpApi(options: BackendHttpOptions): BackendHttpAp
     if (path === `${BACKEND_API_PREFIX}/me/daily-state`) {
       try {
         const response = service.dailyState(installationId, undefined, headerValue(req, WALLET_CAPABILITY_HEADER) === WALLET_CAPABILITY_VERSION)
+        attachVoteBudget(response.authoritative_personal_state, installationId)
         writeJson(res, 200, headerValue(req, WALLET_CAPABILITY_HEADER) === WALLET_CAPABILITY_VERSION ? response : legacyWalletView(response))
       } catch (error) { writeValidationError(res, error) }
       return
@@ -785,6 +796,7 @@ export function createBackendHttpApi(options: BackendHttpOptions): BackendHttpAp
           ? 0
           : Math.floor(prior.claimed_effective_tokens / prior.token_per_incense)
         const response = service.applyTokenClaim(installationId, claim, undefined, headerValue(req, WALLET_CAPABILITY_HEADER) === WALLET_CAPABILITY_VERSION)
+        attachVoteBudget(response.authoritative_personal_state, installationId)
         writeJson(res, 200, headerValue(req, WALLET_CAPABILITY_HEADER) === WALLET_CAPABILITY_VERSION ? response : legacyWalletView(response))
         const earned = response.authoritative_personal_state.earned_incense
         const have = response.authoritative_personal_state.claimed_effective_tokens
@@ -835,6 +847,7 @@ export function createBackendHttpApi(options: BackendHttpOptions): BackendHttpAp
           const message = decision.reason === 'active_key_capacity'
             ? 'server vote limiter is at active-key capacity; retry later'
             : 'too many vote requests; slow down'
+          res.setHeader('retry-after', String(Math.max(1, Math.ceil(decision.retryAfterMs / 1000))))
           writeError(res, 429, 'vote_rate_limited', message)
           expectedEvents.record(
             `vote_rate_limited_${decision.reason ?? 'unknown'}`,
@@ -856,7 +869,8 @@ export function createBackendHttpApi(options: BackendHttpOptions): BackendHttpAp
         // branch and remain available even while the live bucket is empty.
         voteLimiter.consume(installationId, 1, limiterNow, lastVoteAt)
       }
-      const status = response.result.status === 'accepted' ? 200 : statusForRejection(response.result.reason)
+      const status = response.result.status === 'accepted' ? 200 : statusForRejection(response.result.reason, response.result.message)
+      attachVoteBudget(response.authoritative_personal_state, installationId)
       const view = headerValue(req, WALLET_CAPABILITY_HEADER) === WALLET_CAPABILITY_VERSION ? response : legacyWalletView(response)
       writeJson(res, status, headerValue(req, LIANGZI_POLICY_HEADER) === LIANGZI_POLICY_VERSION ? view : legacyLiangziView(view))
       const direction = intent.vote_type === 'up' ? '夯' : '拉'
