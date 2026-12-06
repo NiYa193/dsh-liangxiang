@@ -117,7 +117,7 @@ export class LiangxiangBackendService {
     this.clock = deps.clock ?? systemClock
     this.dates = createBusinessDateProvider(deps.config.timezone)
     this.warn = deps.warn ?? ((message) => console.warn(message))
-    this.marketLedger = new MarketLedger(this.store, this.dates.timezone, deps.singlePoolRehearsal)
+    this.marketLedger = new MarketLedger(this.store, this.dates.timezone, deps.singlePoolRehearsal, deps.config.singleMarketFrom)
     this.marketLedger.assertSupportedOpenMarkets()
     this.marketLedger.assertTokenThreshold(this.config.tokenPerIncense, this.businessDate())
     this.marketLedger.initializeWallets(this.businessDate(), this.clock.now())

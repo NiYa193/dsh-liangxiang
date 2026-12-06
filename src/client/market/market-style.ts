@@ -200,5 +200,31 @@ ${COMPANION_CSS}
  .~connection{font-size:9px}
  [data-~dialog] .~footer-actions>button{min-height:22px;padding:0}
 }
+.~stage[data-single]{height:auto;container-type:inline-size}
+.~stage[data-single] .~batch{height:auto;display:grid;grid-template-columns:minmax(138px,.95fr) minmax(0,2.45fr);gap:12px;align-items:center;padding:9px 0}
+.~day-context{min-width:0;display:grid;gap:2px}
+.~day-context>div{display:flex;align-items:center;flex-wrap:wrap;gap:5px;min-height:17px}
+.~day-context b{font-size:14px;color:var(--~ink)}
+.~day-context time,.~day-status,.~day-points span{font-size:11px;color:var(--~sub)}
+.~day-context svg{width:15px;height:15px;fill:none;stroke:var(--~blue-text);stroke-width:1.6}
+.~day-status::before{content:'';display:inline-block;width:4px;height:4px;margin:0 5px 2px 0;border-radius:50%;background:var(--~blue)}
+[data-~dialog] .~day-context button{padding:1px 3px;min-height:21px;font-size:11px;color:var(--~ink)}
+[data-~dialog] .~day-context .~day-withdraw{color:var(--~blue-text)}
+.~day-points{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.~day-points b{display:block;color:var(--~ink);font-size:13px}
+.~stage[data-single] .~order{height:auto;grid-template-columns:minmax(108px,1.3fr) minmax(57px,.7fr) minmax(74px,.9fr);grid-template-rows:auto;gap:7px}
+.~stage[data-single] .~direction{max-width:none}
+.~stage[data-single] .~order-actions{grid-column:auto;grid-template-columns:1fr}
+.~stage[data-single] .~amount{display:flex;justify-content:center;gap:3px;padding:0 4px}
+.~stage[data-single] .~amount svg{display:none}
+.~stage[data-single] .~amount input{width:7.5ch;min-width:0;max-width:72%;text-align:right}
+@container(max-width:535px){
+ .~stage[data-single] .~batch{grid-template-columns:minmax(0,1fr);gap:5px}
+ .~day-context{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:4px 8px}
+}
+@container(max-width:285px){
+ .~stage[data-single] .~order{grid-template-columns:1.4fr 1fr}
+ .~stage[data-single] .~order-actions{grid-column:1/-1}
+}
 @media(prefers-reduced-motion:reduce){[data-~dialog] *,[data-~dialog] *::before,[data-~dialog] *::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
 `)

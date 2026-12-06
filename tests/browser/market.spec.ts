@@ -1477,7 +1477,7 @@ test('a tide gap keeps a hollow position at the real time with no invented ratio
   await expect(dialog.getByRole('tooltip')).toContainText('此时行情未记录')
 })
 
-test('the single daily pool shows its own schedule and keeps keyboard selection in the only tab', async ({ page }) => {
+test('the single daily pool shows its own schedule and one accessible trading group', async ({ page }) => {
   const current = fixture(), market = current.market!, batch = market.batches[1]!
   market.rule_version = 'liangxiang-market-single-v1'
   market.opens_at = DAY + 9 * HOUR
@@ -1485,14 +1485,12 @@ test('the single daily pool shows its own schedule and keeps keyboard selection 
   market.batches = [{ ...batch, batch: 1, opens_at: market.opens_at, locks_at: DAY + 19 * HOUR, reference_at: DAY + 19 * HOUR }]
   await page.route('**/liangxiang/api/market', route => route.fulfill({ json: current, headers: { 'x-liangxiang-cache-scope': 'single-sample' } }))
   const dialog = await openMarket(page)
-  const tab = dialog.getByRole('tab')
-  await expect(tab).toHaveCount(1)
-  await expect(tab).toContainText('日盘')
-  await expect(tab).toContainText('19点封盘')
-  await tab.focus()
-  await tab.press('End')
-  await tab.press('ArrowRight')
-  await expect(tab).toBeFocused()
+  await expect(dialog.getByRole('tab')).toHaveCount(0)
+  const day = dialog.getByRole('group', {name:'日盘交易',exact:true})
+  await expect(day).toContainText('日盘')
+  await expect(day).toContainText('19点封盘')
+  await expect(day.getByRole('button', {name:/做多/})).toBeVisible()
+  await expect(day.getByRole('spinbutton')).toBeVisible()
   await expect(dialog.locator('[data-liangxiang-market-pool]')).toContainText('22点揭晓')
   await dialog.locator('[data-liangxiang-market-popover-trigger="rules"]').click()
   const rules = dialog.locator('[data-liangxiang-market-popover="rules"]')

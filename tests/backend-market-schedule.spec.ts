@@ -168,6 +168,26 @@ it('reopens a persisted v1 market without changing its old deadlines or frozen f
 })
 
 
+it('activates only a newly created business day and keeps pre-existing three-pool orders on their original schedule', () => {
+  expect(() => resolveBackendConfig({LIANGXIANG_MARKET_SINGLE_FROM:'2026-02-30'})).toThrow(/calendar date/)
+  const h = createBackendFixture({}, at(9))
+  try {
+    fund(h.service)
+    const previous = h.service.marketState(A).market!
+    expect(put(h.service,A,1,10,'before-rollout').accepted).toBe(true)
+    const service = new LiangxiangBackendService({store:h.store, clock:h.clock,
+      config:{...h.config,singleMarketFrom:'2026-08-16'}})
+    const resumed = service.marketState(A).market!
+    expect(resumed.id).toBe(previous.id)
+    expect(resumed.batches).toHaveLength(3)
+    expect(resumed.batches[0]?.position?.amount).toBe(10)
+    h.clock.set(at(9,0,17))
+    const tomorrow = service.marketState(A)
+    expect(tomorrow.market?.batches).toHaveLength(1)
+    expect(marketForClient(tomorrow,false).market?.batches[2]?.status).toBe('open')
+  } finally {h.close()}
+})
+
 it('runs one isolated daily pool, freezes the 19:00 reference before boundary votes and pays only once at 22:00', () => {
   const clock = createMutableClock(at(8, 59))
   const store = openBackendStore(':memory:')
@@ -182,12 +202,18 @@ it('runs one isolated daily pool, freezes the 19:00 reference before boundary vo
     expect(put(service,A,1,10,'single-before').accepted).toBe(false)
     clock.set(at(9))
     const legacy = marketForClient(service.marketState(A), false)
-    expect(parseMarketState(legacy).market).toBeNull()
+    expect(parseMarketState(legacy).market?.batches.map(b => [b.batch,b.status])).toEqual([[1,'void'],[2,'void'],[3,'open']])
     const staleOrder = service.setMarketPosition(A, { market_id: market.id, batch: 1, amount: 9, side:'long', request_id:'legacy-order' }, undefined, false)
     expect(staleOrder.accepted).toBe(false)
     expect(staleOrder.state.wallet).toEqual(legacy.wallet)
     vote(service,'up','single-up'); vote(service,'down','single-down')
-    expect(put(service,A,1,10,'single-in').accepted).toBe(true)
+    const oldIntent = { market_id: market.id, batch: 3, side: 'long', amount: 10, request_id: 'old-live-order' } as const
+    expect(service.setMarketPosition(A, oldIntent, undefined, false).accepted).toBe(true)
+    expect(service.setMarketPosition(A, oldIntent, undefined, false).state.wallet.frozen_incense).toBe(10)
+    expect(service.marketState(A).market?.batches[0]?.position?.amount).toBe(10)
+    expect(put(service,A,1,15,'single-in').accepted).toBe(true)
+    expect(marketForClient(service.marketState(A), false).market?.batches[2]?.position?.amount).toBe(15)
+    expect(service.setMarketPosition(A, {...oldIntent, amount:0, side:null, request_id:'old-withdraw'}, undefined, false).state.wallet.frozen_incense).toBe(0)
     expect(service.setMarketPosition(A,{ market_id: market.id, batch: 1, side: null, amount: 0, request_id: 'single-withdraw' }).accepted).toBe(true)
     expect(put(service,B,1,20,'single-short').accepted).toBe(true)
     clock.set(at(18,59)); expect(put(service,A,1,10,'single-last').accepted).toBe(true)

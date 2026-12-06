@@ -1,10 +1,30 @@
 /** Community game contract. The Linux ledger is authoritative; usage remains soft trust. */
-import { MARKET_SINGLE_RULE_VERSION, isMarketRuleVersion, type MarketRuleVersion } from '../domain/market.ts'
+import { MARKET_RULE_VERSION, MARKET_SINGLE_RULE_VERSION, isMarketRuleVersion, type MarketRuleVersion } from '../domain/market.ts'
 export { MARKET_RULE_VERSION, MARKET_LEGACY_RULE_VERSION, MARKET_PREVIOUS_RULE_VERSION, MARKET_BATCH_HOURS, type MarketRuleVersion } from '../domain/market.ts'
 export const MARKET_SCHEDULE_HEADER = 'x-liangxiang-market-schedule'
+/** The shipped 2.0.0 has three fixed labels. Only its evening tab represents the daily pool. */
+export const LEGACY_DAILY_BATCH = 3
 export function marketForClient(state: MarketState, supportsSingle: boolean): MarketState {
-  return !supportsSingle && state.market?.rule_version === MARKET_SINGLE_RULE_VERSION
-    ? { ...state, market: null } : state
+  const market = state.market
+  if (supportsSingle || market?.rule_version !== MARKET_SINGLE_RULE_VERSION) return state
+  const daily = market.batches[0]!
+  // These two inactive slots have no underlying pool. Keep their labels apart on the legacy chart.
+  const inactive = (batch: 1 | 2, end: number): MarketBatch => ({
+    batch, opens_at: end - 2, locks_at: end - 1, reference_at: end, status: 'void',
+    long_incense: 0, short_incense: 0, position: null, result: 'void', reference: null,
+  })
+  // The old parser requires lock < reference, even for a simultaneous fixing.
+  // Its clock renders whole minutes. The recorded fixing and actual deadline stay exact.
+  return { ...state, market: { ...market, rule_version: MARKET_RULE_VERSION, batches: [
+    inactive(1, daily.opens_at), inactive(2, daily.opens_at + (daily.locks_at - daily.opens_at) / 2),
+    { ...daily, batch: LEGACY_DAILY_BATCH, reference_at: daily.reference_at + 1 },
+  ] } }
+}
+
+export function marketHistoryForClient(page: MarketHistoryResponse, supportsSingle: boolean): MarketHistoryResponse {
+  if (supportsSingle) return page
+  return { ...page, receipts: page.receipts.map(receipt => receipt.rule_version !== MARKET_SINGLE_RULE_VERSION
+    ? receipt : { ...receipt, batches: receipt.batches.map(batch => ({ ...batch, batch: LEGACY_DAILY_BATCH })) }) }
 }
 export const MARKET_SCHEMA_VERSION = 1 as const
 export const MARKET_CANDLE_INTERVAL_MS = 60_000

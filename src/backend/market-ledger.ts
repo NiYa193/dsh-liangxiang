@@ -3,7 +3,7 @@ import { DAILY_MINT_LIMIT, DAILY_VOTE_LIMIT, type IncenseQuota } from '../shared
 import { MARKET_SINGLE_RULE_VERSION, MARKET_BATCH_HOURS, isMarketRuleVersion, compareMarketRatios, distributeMarketPool, marketBusinessHour, validMarketReference, type MarketRuleVersion } from '../domain/market.ts'
 import {
   MARKET_CANDLE_INTERVAL_MS, MARKET_LEGACY_CANDLE_INTERVAL_MS, MARKET_CANDLES_PAGE_MAX, MARKET_HISTORY_PAGE_DEFAULT,
-  MARKET_HISTORY_PAGE_MAX, MARKET_RULE_VERSION,
+  MARKET_HISTORY_PAGE_MAX, MARKET_RULE_VERSION, LEGACY_DAILY_BATCH,
   type DailyMarket, type MarketBatch, type MarketBatchId, type MarketCandlesResponse,
   type MarketHistoryResponse, type MarketPoint, type MarketPositionRequest,
   type MarketPositionResponse, type MarketReceipt, type MarketResult, type MarketSide,
@@ -27,7 +27,7 @@ export class MarketLedger {
   private readonly statements = new Map<string, ReturnType<BackendStore['database']['prepare']>>()
   private readonly stateOwners = new WeakMap<MarketState, string>()
   private cachedRollbackVersion = -1
-  constructor(private readonly store: BackendStore, private readonly timezone: string, private readonly singlePool = false) {
+  constructor(private readonly store: BackendStore, private readonly timezone: string, private readonly singlePool = false, private readonly singleFrom?: string) {
     this.db = store.database
   }
 
@@ -185,13 +185,14 @@ export class MarketLedger {
     // A same-day operator replacement ends the one daily game, never starts a second.
     if (this.prepare('SELECT 1 FROM liang_market WHERE business_date=?').get(caseRow.business_date) !== undefined) return
     const date = caseRow.business_date
-    const hours = this.singlePool ? [[9, 19, 19] as const] : MARKET_BATCH_HOURS
+    const daily = this.singlePool || (this.singleFrom !== undefined && date >= this.singleFrom)
+    const hours = daily ? [[9, 19, 19] as const] : MARKET_BATCH_HOURS
     const opens = marketBusinessHour(date, this.timezone, hours[0]![0])
     const dates = createBusinessDateProvider(this.timezone)
-    const closes = this.singlePool ? marketBusinessHour(date, this.timezone, 22) : businessDayEndsAt(dates, marketBusinessHour(date, this.timezone, 12))
+    const closes = daily ? marketBusinessHour(date, this.timezone, 22) : businessDayEndsAt(dates, marketBusinessHour(date, this.timezone, 12))
     const id = `market-${caseRow.id}`
     this.prepare(`INSERT INTO liang_market(id,case_id,business_date,timezone,opens_at,closes_at,status,created_at,rule_version)
-      VALUES (?,?,?,?,?,?,'open',?,?)`).run(id, caseRow.id, date, this.timezone, opens, closes, now, this.singlePool ? MARKET_SINGLE_RULE_VERSION : MARKET_RULE_VERSION)
+      VALUES (?,?,?,?,?,?,'open',?,?)`).run(id, caseRow.id, date, this.timezone, opens, closes, now, daily ? MARKET_SINGLE_RULE_VERSION : MARKET_RULE_VERSION)
     for (let i = 0; i < hours.length; i += 1) {
       const [open, lock, reference] = hours[i]!
       // Installing after a cutoff must not invent a historical reference.
@@ -203,6 +204,9 @@ export class MarketLedger {
           marketBusinessHour(date, this.timezone, lock), referenceAt, missed ? 'void' : 'pending', missed ? 'void' : null)
     }
     this.touch(id)
+    // A first read can create today's case after opening. Return the actual
+    // phase immediately, including voiding an already missed reference.
+    this.advance(now)
   }
 
   /** MUST run before a new vote or daily-case rollover mutates raw counts. */
@@ -308,22 +312,23 @@ export class MarketLedger {
       state: this.state(installation, caseRow, now) }
     const market = this.marketForCase(caseRow.id)
     if (market !== undefined) this.assertRule(market.rule_version)
-    const batch = market === undefined ? undefined : this.batches(market.id).find(b => b.batch === request.batch)
+    const legacyDaily = market?.rule_version === MARKET_SINGLE_RULE_VERSION && !supportsSingle
+    const requestedBatch = legacyDaily ? (request.batch === LEGACY_DAILY_BATCH ? 1 : null) : request.batch
+    const batch = market === undefined ? undefined : this.batches(market.id).find(b => b.batch === requestedBatch)
     let reason: string | null = null
     if (market === undefined || market.id !== request.market_id || market.status !== 'open') reason = 'market_not_open'
-    else if (market.rule_version === MARKET_SINGLE_RULE_VERSION && !supportsSingle) reason = 'market_not_open'
     else if (batch === undefined || now < batch.opens_at || now >= batch.locks_at || batch.status !== 'open') reason = 'batch_not_open'
-    const prior = market === undefined ? undefined : this.position(market.id, request.batch, installation)
+    const prior = market && batch ? this.position(market.id, batch.batch, installation) : undefined
     const difference = request.amount - (prior?.amount ?? 0)
     if (reason === null && difference > this.wallet(installation).available_incense) reason = 'insufficient_incense'
-    if (reason === null && market !== undefined) {
+    if (reason === null && market && batch) {
       if (!this.adjust(installation, -difference, difference, `order:${request.request_id}`, 'position', market.business_date, now)) {
         reason = 'insufficient_incense'
       } else {
         this.prepare(`INSERT INTO liang_market_position(market_id,batch,installation_id,side,amount,created_at,updated_at)
           VALUES (?,?,?,?,?,?,?) ON CONFLICT(market_id,batch,installation_id) DO UPDATE SET
           side=excluded.side,amount=excluded.amount,updated_at=excluded.updated_at`)
-          .run(market.id, request.batch, installation, request.side ?? prior?.side ?? 'long', request.amount, now, now)
+          .run(market.id, batch.batch, installation, request.side ?? prior?.side ?? 'long', request.amount, now, now)
         this.touch(market.id)
       }
     }

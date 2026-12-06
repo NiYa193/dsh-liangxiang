@@ -215,7 +215,7 @@ export function MarketDialog({ reducedMotion, online, onClose, restoreFocus = tr
         <MarketChart state={state} candles={view.candles} candlesIntervalMs={view.candleIntervalMs ?? 300_000} animated={animatedNow} selectedBatch={selected} onInteraction={(action, gesture, range, detail) => reactFish(action ?? 'inspect', detail ?? (range ? `镜头${action === 'pan' ? '平移' : action === 'zoom-in' ? '拉近' : '拉远'}啦，${range}。` : undefined), !gesture)} {...(casePresentation === undefined ? {} : { liangziPolicyId: casePresentation.policyId })} />
         {!market && <p className={marketClass('empty')}>今日交易尚未开场，正常上香不受影响。</p>}
         {market && <>
-          <div className={marketClass('stage-tabs')} role="tablist" aria-label={single ? '今日场次' : '三次入场'} style={single ? {gridTemplateColumns: '1fr'} : undefined}>
+          {!single && <div className={marketClass('stage-tabs')} role="tablist" aria-label="三次入场">
             {market.batches.map(batch => <button key={batch.batch} type="button" role="tab" id={`liangxiang-market-tab-${batch.batch}`}
               aria-description={`${marketTime(batch.reference_at, market.timezone)}定梁，${marketBatchStatus(batch)}，投入${batch.position?.amount.toLocaleString() ?? 0}炷`} data-has-position={batch.position !== null} aria-selected={selected === batch.batch} aria-controls={`liangxiang-market-stage-${batch.batch}`} tabIndex={selected === batch.batch ? 0 : -1}
               onClick={() => selectAndReport(batch.batch)} onKeyDown={event => {
@@ -223,9 +223,9 @@ export function MarketDialog({ reducedMotion, online, onClose, restoreFocus = tr
                 const next = event.key === 'ArrowRight' ? batch.batch % total + 1 : event.key === 'ArrowLeft' ? (batch.batch + total - 2) % total + 1 : event.key === 'Home' ? 1 : event.key === 'End' ? total : null
                 if (next !== null) { event.preventDefault(); selectAndReport(next as MarketBatchId); document.getElementById(`liangxiang-market-tab-${next}`)?.focus() }
               }}><span className={marketClass('button-face')}><strong><StageIcon batch={batch.batch} /><b>{marketBatchName(batch.batch, single)}</b><time>{marketHour(batch.locks_at, market.timezone)}封盘</time></strong><small>{batch.position && <strong>{sideLabel(batch.position.side)}<Incense value={batch.position.amount} />炷</strong>}<em>{marketBatchStatus(batch)}</em></small></span></button>)}
-          </div>
-          {market.batches.map(batch => <section className={marketClass('stage')} key={`${market.id}:${batch.batch}`} role="tabpanel" id={`liangxiang-market-stage-${batch.batch}`} aria-labelledby={`liangxiang-market-tab-${batch.batch}`} hidden={selected !== batch.batch}>
-            <BatchCard batch={batch} state={state} now={now} pending={view.sending || view.pending !== null || view.status !== 'live'} onInteract={() => select(batch.batch)} onDraft={() => reactFish('amount')}
+          </div>}
+          {market.batches.map(batch => <section className={marketClass('stage')} data-single={single || undefined} key={`${market.id}:${batch.batch}`} role={single ? 'group' : 'tabpanel'} aria-label={single ? '日盘交易' : undefined} id={`liangxiang-market-stage-${batch.batch}`} aria-labelledby={single ? undefined : `liangxiang-market-tab-${batch.batch}`} hidden={selected !== batch.batch}>
+            <BatchCard batch={batch} state={state} now={now} onReport={() => selectAndReport(batch.batch)} pending={view.sending || view.pending !== null || view.status !== 'live'} onInteract={() => select(batch.batch)} onDraft={() => reactFish('amount')}
               onSet={(side, amount) => {
                 const before = session.getSnapshot(), position = before.state?.market?.batches.find(item => item.batch === batch.batch)?.position ?? null
                 reactFish(side === null ? 'withdraw' : 'submit')
@@ -290,7 +290,7 @@ export function MarketDialog({ reducedMotion, online, onClose, restoreFocus = tr
   </div>
 }
 
-function BatchCard({ batch, state, now, pending, onSet, onInteract, onDraft }: { batch: MarketBatch, state: MarketState, now: number, pending: boolean, onSet(side: MarketSide | null, amount: number): Promise<void>, onInteract(): void, onDraft(): void }): ReactElement {
+function BatchCard({ batch, state, now, pending, onSet, onInteract, onDraft, onReport }: { batch: MarketBatch, state: MarketState, now: number, pending: boolean, onReport(): void, onSet(side: MarketSide | null, amount: number): Promise<void>, onInteract(): void, onDraft(): void }): ReactElement {
   const single = state.market?.batches.length === 1
   const [side, setSide] = useState<MarketSide>(batch.position?.side ?? 'long')
   const [amount, setAmount] = useState(String(batch.position?.amount ?? 5))
@@ -310,7 +310,14 @@ function BatchCard({ batch, state, now, pending, onSet, onInteract, onDraft }: {
     finally { submitting.current = false; setEditing(false) }
   }
   return <article className={marketClass('batch')} data-status={batch.status} data-liangxiang-market-batch={batch.batch} onFocusCapture={onInteract} onPointerDown={onInteract}>
-    <form noValidate onSubmit={event => { event.preventDefault(); setAmount(String(value)); void commit(side, value).catch(() => undefined) }}>
+    {single && <div className={marketClass('day-context')}>
+      <div><StageIcon batch={1} /><b>日盘</b><time>{batch.status === 'pending' ? marketHour(batch.opens_at, state.market!.timezone) + '开放' : editable ? marketHour(batch.locks_at, state.market!.timezone) + '封盘' : marketHour(state.market!.closes_at, state.market!.timezone) + (state.market!.status === 'closed' ? '已揭晓' : '揭晓')}</time></div>
+      <div>{batch.position ? <><button type="button" onClick={onReport}>已投{sideLabel(batch.position.side)} <Incense value={batch.position.amount} /> 炷</button>{editable && <button className={marketClass('day-withdraw')} disabled={pending} type="button" onClick={() => { void commit(null, 0).catch(() => undefined) }}>撤回</button>}</> : <span className={marketClass('day-status')}>{editable ? '可投入' : batch.status === 'pending' ? '待开盘' : batch.status === 'void' ? '已取消' : batch.status === 'settled' ? '已收盘' : '已封盘'}</span>}</div>
+    </div>}
+    {single && !editable ? <div className={marketClass('day-points')}>
+      {batch.status === 'pending' ? <><span>投入与撤回<b>{marketHour(batch.opens_at, state.market!.timezone)}至{marketHour(batch.locks_at, state.market!.timezone)}</b></span><span>今晚揭晓<b>{marketHour(state.market!.closes_at, state.market!.timezone)}</b></span></> :
+        <><span>封盘梁位<b>{marketRatioLabel(pointRatio(batch.reference))}</b></span><span>{state.market!.close_point ? '收盘梁位' : '当前梁位'}<b>{marketRatioLabel(pointRatio(state.market!.close_point ?? state.current_point))}</b></span></>}
+    </div> : <form noValidate onSubmit={event => { event.preventDefault(); setAmount(String(value)); void commit(side, value).catch(() => undefined) }}>
       <div className={marketClass('order')}>
         <div className={marketClass('direction')} role="group" aria-label={`${marketBatchName(batch.batch, single)}仓位方向`}>
           <button type="button" data-fish-action="long" aria-pressed={side === 'long'} disabled={pending || !editable} onClick={() => { setSide('long'); setEditing(true) }}><span className={marketClass('button-face')}>↗ 做多</span></button>
@@ -322,10 +329,10 @@ function BatchCard({ batch, state, now, pending, onSet, onInteract, onDraft }: {
         </label>
         <div className={marketClass('order-actions')}>
           <button className="liangxiang-market-action liangxiang-market-primary" type="submit" disabled={!ready}><span className={marketClass('button-face')}>{!editable ? batch.status === 'pending' ? '待开放' : '已封盘' : maximum === 0 ? '暂无香火' : pending ? '确认中…' : batch.position ? '确认调整' : '确认投入'}</span></button>
-          <button className="liangxiang-market-action liangxiang-market-withdraw" type="button" disabled={pending || !editable || !batch.position} onClick={() => { void commit(null, 0).catch(() => undefined) }}><span className={marketClass('button-face')}>撤回</span></button>
+          {!single && <button className="liangxiang-market-action liangxiang-market-withdraw" type="button" disabled={pending || !editable || !batch.position} onClick={() => { void commit(null, 0).catch(() => undefined) }}><span className={marketClass('button-face')}>撤回</span></button>}
         </div>
       </div>
-    </form>
+    </form>}
   </article>
 }
 

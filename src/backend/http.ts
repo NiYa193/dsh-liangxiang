@@ -26,7 +26,7 @@ import { OversizedBodyError, readBoundedBody } from '../shared/node-http-body.ts
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { isIP } from 'node:net'
 import { randomUUID } from 'node:crypto'
-import { MARKET_SCHEDULE_HEADER, marketForClient, MARKET_CANDLE_INTERVAL_MS, parseMarketCandleInterval, parseMarketPositionRequest, type MarketStreamEvent, type MarketState } from '../shared/market-v1.ts'
+import { MARKET_SCHEDULE_HEADER, marketForClient, marketHistoryForClient, MARKET_CANDLE_INTERVAL_MS, parseMarketCandleInterval, parseMarketPositionRequest, type MarketStreamEvent, type MarketState } from '../shared/market-v1.ts'
 import { legacyLiangziView, legacyLiangziHistory } from './liangzi-compat.ts'
 import { LegacyWalletUpgradeRequiredError, WALLET_MIN_CLIENT_VERSION, legacyWalletView } from './legacy-wallet.ts'
 import { LIANGZI_POLICY_VERSION, VOTE_COUNT_MAX } from '../domain/index.ts'
@@ -749,7 +749,8 @@ export function createBackendHttpApi(options: BackendHttpOptions): BackendHttpAp
         const cursor = url.searchParams.get('cursor') ?? undefined
         const limit = limitRaw === null ? undefined : Number(limitRaw)
         if (url.searchParams.has('interval_ms') && !/^(60000|300000)$/.test(url.searchParams.get('interval_ms')!)) throw new WireError('interval_ms', 'unsupported candle interval')
-        if (path.endsWith('/history')) writeJson(res, 200, service.marketHistory(installationId, cursor, limit))
+        if (path.endsWith('/history')) writeJson(res, 200, marketHistoryForClient(service.marketHistory(installationId, cursor, limit),
+          headerValue(req, MARKET_SCHEDULE_HEADER) === MARKET_SINGLE_RULE_VERSION))
         else writeJson(res, 200, service.marketCandles({
           ...(cursor === undefined ? {} : { cursor }), ...(limit === undefined ? {} : { limit }),
           ...(url.searchParams.has('case_id') ? { caseId: url.searchParams.get('case_id')! } : {}),

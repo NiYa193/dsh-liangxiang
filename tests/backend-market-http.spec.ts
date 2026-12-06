@@ -66,7 +66,8 @@ describe('market HTTP authority and cloud stream', () => {
     try {
       const modern = await firstEvent(h.base, user, {'x-liangxiang-market-schedule':'liangxiang-market-single-v1'})
       try {
-        expect(oldStream.event.market_state?.market).toBeNull()
+        expect(oldStream.event.market_state?.market?.batches.map(b => b.status)).toEqual(['void','void','open'])
+        expect(oldStream.event.market_state?.market?.id).toEqual(modern.event.market_state?.market?.id)
         expect(modern.event.market_state?.market?.batches).toHaveLength(1)
         expect(oldStream.event.market_state?.wallet).toEqual(modern.event.market_state?.wallet)
       } finally { modern.cancel() }
