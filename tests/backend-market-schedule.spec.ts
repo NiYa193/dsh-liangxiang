@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { LiangxiangBackendService } from '../src/backend/service.ts'
 import { openBackendStore } from '../src/backend/store.ts'
 import { resolveBackendConfig } from '../src/backend/config.ts'
-import { marketForClient, MARKET_BATCH_HOURS, MARKET_LEGACY_RULE_VERSION, MARKET_PREVIOUS_RULE_VERSION, MARKET_RULE_VERSION, parseMarketState } from '../src/shared/market-v1.ts'
+import { marketHistoryForClient, marketForClient, MARKET_BATCH_HOURS, MARKET_LEGACY_RULE_VERSION, MARKET_PREVIOUS_RULE_VERSION, MARKET_RULE_VERSION, parseMarketState } from '../src/shared/market-v1.ts'
 import { emptyMarketCache, readMarketCache, writeMarketCache } from '../src/client/market/market-cache.ts'
 import { createBackendFixture, createMutableClock } from './helpers/backend.ts'
 
@@ -28,6 +28,44 @@ function put(service: LiangxiangBackendService, id: string, batch: 1 | 2 | 3, am
   return service.setMarketPosition(id, { market_id: service.marketState(id).market!.id, batch,
     side: id === A ? 'long' : 'short', amount, request_id: request })
 }
+
+it('returns excess on lock once and includes it in the final old and new private receipts', () => {
+  const clock = createMutableClock(at(10))
+  const store = openBackendStore(':memory:')
+  const config = resolveBackendConfig({ LIANGXIANG_STARTER_INCENSE: '0', LIANGXIANG_ABSURD_CLAIM_TOKENS: '0' })
+  const start = () => new LiangxiangBackendService({ store, config, clock, singlePoolRehearsal: true, cappedDailyRehearsal: true })
+  let service = start()
+  try {
+    fund(service)
+    for (const [id, amount] of [[A, 10_000], [B, 500]] as const) {
+      service.applyTokenClaim(id, { claim_business_date: service.businessDate(), claimed_effective_tokens: amount * config.tokenPerIncense })
+      expect(put(service, id, 1, amount, 'capped-open-' + id).accepted).toBe(true)
+    }
+    vote(service, 'up', 'capped-ref-up')
+    vote(service, 'down', 'capped-ref-down')
+    clock.set(at(19))
+    service.tick()
+    const afterLock = service.marketState(A)
+    expect(afterLock.wallet).toMatchObject({ available_incense: 7500, frozen_incense: 2500 })
+    expect(afterLock.market!.batches[0]).toMatchObject({ profit_cap: 5, lock_refund: 7500, long_incense: 2500, short_incense: 500 })
+    service = start()
+    service.tick()
+    expect(service.marketState(A).wallet).toEqual(afterLock.wallet)
+    vote(service, 'down', 'capped-final-down')
+    clock.set(at(22))
+    service.tick()
+    for (const [id, amount, paid, early] of [[A, 10_000, 7500, 7500], [B, 500, 3000, 0]] as const) {
+      expect(service.marketState(id).wallet).toMatchObject({ available_incense: paid, frozen_incense: 0 })
+      const history = service.marketHistory(id)
+      for (const single of [true, false]) {
+        const receipt = marketHistoryForClient(history, single).receipts[0]!
+        expect(receipt).toMatchObject({ invested_incense: amount, returned_incense: paid, pnl_incense: paid - amount })
+        expect(receipt.batches[0]).toMatchObject({ batch: single ? 1 : 3, result: 'short', amount, payout: paid })
+        expect(receipt.batches[0]!.lock_refund ?? 0).toBe(early)
+      }
+    }
+  } finally { store.close() }
+})
 
 it('opens new v3 batches at 07/12/17 for four hours and fixes 12/17/22 before boundary votes', () => {
   const f = createBackendFixture({}, at(6, 59))

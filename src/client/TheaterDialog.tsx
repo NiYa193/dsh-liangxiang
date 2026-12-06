@@ -1,3 +1,4 @@
+import { StudioRadio } from './StudioRadio.tsx'
 import { useEffect, useRef, useState, type ReactElement } from 'react'
 import { THEATER_PROGRAMS, parseTheaterWallet, type ProgramId, type TheaterWallet } from '../shared/theater.ts'
 import { DialogCloseButton } from './DialogCloseButton.tsx'
@@ -28,12 +29,25 @@ const styles = `
 [data-liangxiang-theater] .foot{display:grid;grid-template-columns:minmax(0,1fr) max-content;align-items:center;gap:6px;box-sizing:content-box;height:26px;border-top:1px solid var(--liangxiang-main-line);padding-top:5px;color:var(--liangxiang-main-sub);font-size:12px;line-height:16px}
 [data-liangxiang-theater] .foot small{color:var(--liangxiang-main-deep);font:inherit}
 [data-liangxiang-theater] .foot button{padding:2px 5px;font-size:12px}
+[data-liangxiang-theater] .studio-sections{display:flex;gap:4px;margin:8px 0 0;border-bottom:1px solid var(--liangxiang-main-line)}
+[data-liangxiang-theater] .studio-sections button{border:0;border-bottom:2px solid transparent;border-radius:0;background:transparent;outline:0}
+[data-liangxiang-theater] .studio-sections button[aria-pressed=true]{border-color:var(--liangxiang-main-blue);font-weight:650}
+[data-liangxiang-theater] .studio-sections button:focus-visible{outline:2px solid var(--liangxiang-main-blue);outline-offset:-2px}
+[data-liangxiang-theater] .studio-body{position:relative;display:flow-root}
+[data-liangxiang-theater] .radio-sheet{position:absolute;inset:0;overflow:auto;padding:10px 2px}
+[data-liangxiang-theater] .radio-sheet h3{margin:3px 0;font-size:14px}
+[data-liangxiang-theater] .radio-sheet label{font-size:12px}
+[data-liangxiang-theater] .radio-input{display:grid;gap:4px;margin:10px 0}
+[data-liangxiang-theater] .radio-input textarea{resize:none;background:var(--liangxiang-main-paper);color:inherit;border:1px solid var(--liangxiang-main-line);border-radius:8px;padding:6px;font:inherit}
+[data-liangxiang-theater] .radio-review{border-top:1px solid var(--liangxiang-main-line);padding:4px 0}
+[data-liangxiang-theater] .radio-sheet button+button{margin-inline-start:6px}
 @media(max-width:400px){[data-liangxiang-theater] header h2{font-size:16px}[data-liangxiang-theater] .balance{display:grid;font-size:12px;line-height:16px}[data-liangxiang-theater] .foot{height:32px}[data-liangxiang-theater] .actions{gap:4px}}
 
 `
 
 export function TheaterDialog({ sound, onClose }: { sound: SoundLevel; onClose(): void }): ReactElement {
   const dialog = useRef<HTMLDialogElement>(null), video = useRef<HTMLVideoElement>(null)
+  const [section,setSection] = useState<'film'|'radio'>('film')
   const [selected, select] = useState<ProgramId>('bell'), [queue, setQueue] = useState<ProgramId | null>(null)
   const [wallet, setWallet] = useState<TheaterWallet | null>(null), [walletError, setWalletError] = useState(false)
   const [url, setUrl] = useState(''), [ready, setReady] = useState(false), [mediaError, setMediaError] = useState(false)
@@ -101,10 +115,13 @@ export function TheaterDialog({ sound, onClose }: { sound: SoundLevel; onClose()
     onClick={event => { if (event.target === dialog.current) { const box = dialog.current.getBoundingClientRect()
       if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) onClose() } }}>
     <style>{styles}</style>
-    <header><h2 id="liangxiang-theater-title">大肥鱼点戏台</h2><span className="balance" title={wallet?.balance.toLocaleString('zh-CN')}><span>试演钱包</span> <b>{wallet ? formatMarketIncense(wallet.balance) : '—'} 炷</b></span><DialogCloseButton label="关闭点戏台" onClose={onClose}/></header>
+    <header><h2 id="liangxiang-theater-title">梁友放映台</h2><span className="balance" title={wallet?.balance.toLocaleString('zh-CN')}><span>试演可用</span> <b>{wallet ? formatMarketIncense(wallet.balance) : '—'} 炷</b></span><DialogCloseButton label="关闭放映台" onClose={onClose}/></header>
+    <nav className="studio-sections" aria-label="放映台栏目"><button aria-pressed={section==='film'} onClick={() => setSection('film')}>节目点播</button>
+      <button aria-pressed={section==='radio'} onClick={() => {video.current?.pause();setSection('radio')}}>梁友广播</button></nav>
+    <div className="studio-body"><div className="film-sheet" aria-hidden={section!=='film'} ref={el => {if (el) el.inert = section !== 'film'}} style={{visibility:section==='film'?'visible':'hidden'}}>
     <div className="shows">{THEATER_PROGRAMS.map(p => <button key={p.id} disabled={busy} aria-pressed={p.id === selected} onClick={() => change(p.id)}>
       <b>{p.name}</b><span>{p.seconds} 秒 · {wallet?.tickets.some(t => t.program === p.id) ? '已有票根' : formatMarketIncense(p.price) + ' 炷'}</span></button>)}</div>
-    <div className="stage"><video key={selected + attempt} ref={video} style={{visibility:ready ? 'visible' : 'hidden'}} src={url || undefined} playsInline preload="auto" controls={!!ticket && ready}
+    <div className="stage"><video key={selected + attempt} ref={video} style={{visibility:ready && section==='film' ? 'visible' : 'hidden'}} src={url || undefined} playsInline preload="auto" controls={!!ticket && ready}
       aria-label={show.name} onLoadedData={event => {if (url && event.currentTarget.currentSrc === url) setReady(true)}} onError={() => {if (url) {setMediaError(true); setReady(false)}}}
       onPlaying={() => setMessage(preview.current ? '引子开演' : '正在放映')}
       onTimeUpdate={() => {
@@ -130,6 +147,8 @@ export function TheaterDialog({ sound, onClose }: { sound: SoundLevel; onClose()
       {mediaError || walletError
         ? <button onClick={() => retry(n => n+1)}>重新载入</button>
         : <small role="status" aria-live="polite">{message}</small>}
-    </footer>
+    </footer></div>
+      {section==='radio' && <StudioRadio wallet={wallet} onWallet={setWallet}/>}
+    </div>
   </dialog>
 }

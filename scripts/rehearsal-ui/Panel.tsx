@@ -2,6 +2,8 @@ import { useEffect, useState, type ReactElement } from 'react'
 import { createPortal } from 'react-dom'
 import { Panel as MainPanel, type PanelProps } from '../../src/client/Panel.tsx'
 
+declare const __LIANGXIANG_REHEARSAL_PAIRED_PORTS__: readonly number[]
+
 /** Only the separate rehearsal build imports this wrapper. */
 export function Panel(props: PanelProps): ReactElement {
   const [water, setWater] = useState<number | null>(null), [amount,setAmount] = useState(5)
@@ -21,6 +23,9 @@ export function Panel(props: PanelProps): ReactElement {
       {expanded && <div><label>水位 <select value={water ?? 'live'} onChange={e => setWater(e.target.value === 'live' ? null : Number(e.target.value))}>
         <option value="live">真实水位</option>{[0,10,50,100,200,300,400,500].map(n => <option key={n} value={n}>{n} 炷</option>)}</select></label>
         <label>凝香 <select value={amount} onChange={e => setAmount(Number(e.target.value))}>{[1,5,20].map(n => <option key={n} value={n}>{n} 炷</option>)}</select></label>
-        <div><button onClick={e => props.onOpenMarket?.('panel',e.currentTarget,e.detail === 0)}>查看日盘</button><button onClick={e => props.onOpenTheater?.(e.currentTarget,e.detail === 0)}>试演点戏</button></div>
+        <div><button onClick={e => props.onOpenMarket?.('panel',e.currentTarget,e.detail === 0)}>查看日盘</button></div>
+        {__LIANGXIANG_REHEARSAL_PAIRED_PORTS__.length === 2 && <div>五倍日盘演练
+          {__LIANGXIANG_REHEARSAL_PAIRED_PORTS__.map((port, index) => <a key={port} href={`http://127.0.0.1:${port}/#liangxiang-open`}
+            target="_blank" rel="noreferrer" style={{marginInlineStart:6,color:'inherit'}}>{index === 0 ? '新版钱包' : '2.0.0 钱包'}</a>)}</div>}
       </div>}</aside>, document.body)} />
 }

@@ -48,7 +48,6 @@ import { LIANGZI_ART } from './liangzi-art.ts'
 import { preloadLiangziArt } from './liangzi-art-cache.ts'
 import { LiangAvatar } from './LiangAvatar.tsx'
 import { LiangciModal } from './LiangciModal.tsx'
-import { TheaterDialog } from './TheaterDialog.tsx'
 import { MarketDialog } from './market/MarketDialog.tsx'
 import { createLiveLiangxiangStore, LiveTransportError } from './live-store.ts'
 import { Panel } from './Panel.tsx'
@@ -340,18 +339,6 @@ export function LiangxiangBadge(): ReactElement {
       const target = anchorRef.current?.querySelector<HTMLButtonElement>('[data-liangxiang-liangci-entry]')
       if (keyboard) target?.focus({ preventScroll: true })
       else target?.blur()
-    })
-  }, [quietRitualReturn])
-  const [theaterOpen, setTheaterOpen] = useState(false)
-  const theaterReturnTarget = useRef<HTMLButtonElement | null>(null)
-  const closeTheater = useCallback(() => {
-    setTheaterOpen(false)
-    const keyboard = modalOpenedByKeyboard.current
-    quietRitualReturn(keyboard)
-    requestAnimationFrame(() => {
-      const trigger = theaterReturnTarget.current
-      if (keyboard) (trigger?.isConnected ? trigger : buttonRef.current)?.focus({ preventScroll: true })
-      else trigger?.blur()
     })
   }, [quietRitualReturn])
   const [marketOpen, setMarketOpen] = useState(false)
@@ -1180,14 +1167,6 @@ export function LiangxiangBadge(): ReactElement {
           onModeConfirm={onModeConfirm}
           onModeCancel={onModeCancel}
           onShowVersion={onShowVersion}
-          onOpenTheater={(trigger, keyboard) => {
-            theaterReturnTarget.current = trigger
-            modalOpenedByKeyboard.current = keyboard
-            setUtilityOpen(false)
-            setReconcilePending(false)
-            setModeConfirmOpen(false)
-            setTheaterOpen(true)
-          }}
           onOpenMarket={(origin, trigger, keyboard) => {
             modalOpenedByKeyboard.current = keyboard
             marketReturnTarget.current = origin === 'panel' ? trigger
@@ -1213,7 +1192,6 @@ export function LiangxiangBadge(): ReactElement {
             : {})}
         />
       )}
-      {theaterOpen && <TheaterDialog sound={soundLevel} onClose={closeTheater} />}
       {liangciOpen && (
         <LiangciModal
           businessDate={state.businessDate}
@@ -1224,7 +1202,7 @@ export function LiangxiangBadge(): ReactElement {
           restoreFocus={false}
         />
       )}
-      {marketOpen && <MarketDialog key={state.authorityMode === 'LOCAL_FAKE_DEV' ? 'local' : 'online'} reducedMotion={reducedMotion} online={state.authorityMode !== 'LOCAL_FAKE_DEV'} onClose={closeMarket} restoreFocus={false}
+      {marketOpen && <MarketDialog sound={soundLevel} key={state.authorityMode === 'LOCAL_FAKE_DEV' ? 'local' : 'online'} reducedMotion={reducedMotion} online={state.authorityMode !== 'LOCAL_FAKE_DEV'} onClose={closeMarket} restoreFocus={false}
         {...(state.snapshot.liangziPolicyVersion === undefined || state.activeCase.id !== state.snapshot.caseId ? {} : {
           presentation: { caseId: state.snapshot.caseId, policyId: state.snapshot.liangziPolicyVersion, title: state.activeCase.title },
         })} />}

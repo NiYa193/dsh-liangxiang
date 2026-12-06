@@ -72,7 +72,7 @@ export function ReleaseNotesDialog({ onClose }: ReleaseNotesDialogProps): ReactE
               <ol>
                 <li><p>9点开盘，选<b>做多盼涨，做空盼跌。</b>19点前可以调整投入，也可以撤回。</p></li>
                 <li><p>19点封盘，记下此刻的梁位。之后大家仍能上香，<b>22点看梁位比19点高还是低。</b></p></li>
-                <li><p>猜中拿回本金，再按份额分对方的香火。持平、单边或取消，投入原额退回。</p></li>
+                <li><p>猜中拿回本金，按本方份额分香。五倍日盘最多净赚投入的五倍，多出的香火封盘时退回。持平、单边或取消，原香退回。</p></li>
               </ol>
               <div className="u-times"><span>9点开盘</span><span>19点定梁</span><span>22点揭晓</span></div>
               <p className="u-note">点图上的投入标记看梁位，点自己的仓位听大肥鱼报预计返还。<br />香火仅用于社区玩法。</p>

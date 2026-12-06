@@ -1,3 +1,4 @@
+import { parseRadioCommand } from '../shared/studio-radio.ts'
 import { parseTheaterOrder, THEATER_PROGRAMS } from '../shared/theater.ts'
 import { theaterMedia } from './theater-media.ts'
 import { apiErrorDetail } from '../shared/api-error.ts'
@@ -314,6 +315,7 @@ export function createLiangxiangApi(
       '/liangxiang/api/dev/credit': 'POST',
       '/liangxiang/api/theater': 'GET',
       '/liangxiang/api/theater/order': 'POST',
+      '/liangxiang/api/theater/radio': 'POST',
       '/liangxiang/api/theater/media': 'GET',
       '/liangxiang/api/market': 'GET',
       '/liangxiang/api/market/events': 'GET',
@@ -345,17 +347,18 @@ export function createLiangxiangApi(
       } catch { writeJson(res, 503, {error:'节目暂时无法下载，请重试。'}) }
       return
     }
-    if (pathname === '/liangxiang/api/theater' || pathname === '/liangxiang/api/theater/order') {
+    if (pathname === '/liangxiang/api/theater' || pathname === '/liangxiang/api/theater/order' || pathname === '/liangxiang/api/theater/radio') {
       if (!service.theater || options.isAuthorityModeChanging?.()) { writeJson(res, 503, {error:'试演钱包尚未就绪。'}); return }
-      if (url.search) { writeJson(res, 400, {error:'无效的点戏单。'}); return }
-      if (req.method === 'POST' && (!req.headers['content-type']?.startsWith('application/json') || req.headers['x-liangxiang-theater'] !== 'order')) {
-        writeJson(res, 415, {error:'需要从点戏台确认购票。'}); return
+      if (url.search) { writeJson(res, 400, {error:'无效的放映台请求。'}); return }
+      if (req.method === 'POST' && (!req.headers['content-type']?.startsWith('application/json') || req.headers['x-liangxiang-theater'] !== (pathname.endsWith('/radio') ? 'radio' : 'order'))) {
+        writeJson(res, 415, {error:'请在放映台确认操作。'}); return
       }
       const owner = service.marketCacheScope?.()
       try {
-        const order = req.method === 'POST' ? parseTheaterOrder(JSON.parse(await readBoundedBody(req, MAX_VOTE_BODY_BYTES))) : undefined
+        const parse = pathname.endsWith('/radio') ? parseRadioCommand : parseTheaterOrder
+        const order = req.method === 'POST' ? parse(JSON.parse(await readBoundedBody(req, MAX_VOTE_BODY_BYTES))) : undefined
         const wallet = await service.theater(order)
-        if (owner !== service.marketCacheScope?.()) { writeJson(res, 409, {error:'身份已切换，请重新打开点戏台。'}); return }
+        if (owner !== service.marketCacheScope?.()) { writeJson(res, 409, {error:'身份已切换，请重新打开放映台。'}); return }
         writeJson(res, 200, wallet)
       } catch (error) {
         writeJson(res, error instanceof BackendClientError ? error.status ?? 502 : error instanceof OversizedBodyError ? 413 : 400,

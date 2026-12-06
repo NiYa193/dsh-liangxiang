@@ -29,16 +29,20 @@ export function marketWinningReturn(batch: MarketBatch): bigint | null {
   const other = BigInt(position.side === 'long' ? batch.short_incense : batch.long_incense)
   const amount = BigInt(position.amount)
   if (own < amount) return null
-  return amount + amount * other / own
+  const profit = amount * other / own
+  return amount + (batch.profit_cap && profit > amount * BigInt(batch.profit_cap) ? amount * BigInt(batch.profit_cap) : profit)
 }
 
 /** Three short factual lines for an explicit batch selection. */
 export function marketBatchSelectionReport(batch: MarketBatch, point: MarketPoint | null, single = false): string {
-  if (!batch.position) return marketPoolReport(batch, single)
+  if (!batch.position) return marketPoolReport(batch, single) + (batch.lock_refund ? `\n封盘已退${formatMarketIncense(batch.lock_refund)}炷` : '')
   const position = batch.position, name = marketBatchName(batch.batch, single)
-  const head = `${name} · ${sideLabel(position.side)}${formatMarketIncense(position.amount)}炷 · 梁位${marketRatioLabel(pointRatio(point))}`
+  const head = `${name} · ${sideLabel(position.side)}${formatMarketIncense(position.amount)}炷${batch.lock_refund ? `（封盘已退${formatMarketIncense(batch.lock_refund)}炷）` : ''} · 梁位${marketRatioLabel(pointRatio(point))}`
   const pool = `香池${formatMarketIncense(BigInt(batch.long_incense) + BigInt(batch.short_incense))}炷 · 多${formatMarketIncense(batch.long_incense)} / 空${formatMarketIncense(batch.short_incense)}`
-  if (position.payout !== null) return `${head}\n${pool}\n已返还${formatMarketIncense(position.payout)}炷（含本金）`
+  if (position.payout !== null) {
+    const returned = BigInt(position.payout) + BigInt(batch.lock_refund ?? 0)
+    return `${head}\n${pool}\n${batch.lock_refund ? '合计' : '已'}返还${formatMarketIncense(returned)}炷（含本金）`
+  }
   if (batch.result === 'void' || batch.result === 'draw') return `${head}\n${pool}\n本盘退回本金，到账以回执为准`
   const amount = marketWinningReturn(batch)
   return `${head}\n${pool}\n${amount === null ? '香池核对中，暂不估算' : `若获胜约返${formatMarketIncense(amount)}炷（含本），约赚${formatMarketIncense(amount - BigInt(position.amount))}炷`}`

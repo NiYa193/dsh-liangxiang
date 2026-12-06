@@ -37,7 +37,7 @@ export const MARKET_DIALOG_CSS = marketCss(`
 [data-~dialog] button:disabled{opacity:.42;cursor:default}
 [data-~dialog] button:hover:not(:disabled){background:color-mix(in srgb,var(--~blue) 8%,var(--~paper))}
 [data-~dialog] :is(button,input,summary,svg):focus-visible{outline:2px solid var(--~blue);outline-offset:3px}
-.~header{display:grid;grid-template-columns:var(--~summary) minmax(0,1fr) 64px;align-items:center;gap:8px;flex:none;height:74px;margin-bottom:var(--~gap)}
+.~header{display:grid;grid-template-columns:var(--~summary) minmax(0,1fr) 118px;align-items:center;gap:8px;flex:none;height:74px;margin-bottom:var(--~gap)}
 .~header-copy{min-width:0;align-self:start}
 .~header h2{display:flex;align-items:center;gap:8px;margin:0 0 4px;white-space:nowrap;font-size:20px;font-weight:650;line-height:1.2}
 .~header h2 i{width:4px;height:4px;border-radius:50%;background:var(--~blue);opacity:.7}
@@ -50,9 +50,11 @@ export const MARKET_DIALOG_CSS = marketCss(`
 [data-~dialog] button.~companion-trigger:hover:not(:disabled){background:transparent}
 .~companion-trigger .~companion{width:100%;flex:1;padding-left:clamp(16px,calc(20% - 44px),48px)}
 .~companion-trigger .~companion-speech{padding:0;background:none;font-size:11px;line-height:1.4}
-.~window-controls{display:grid;gap:var(--~gap);align-self:start;width:64px}
-.~window-actions{display:grid;grid-template-columns:1fr 1fr;gap:8px}
-[data-~dialog] .~motion{display:flex;gap:4px;align-items:center;justify-content:center;white-space:nowrap;width:100%;height:var(--~control);min-height:var(--~control);margin-top:4px;padding:0;font-size:12px;color:var(--~blue-text)}
+.~window-controls{display:grid;gap:var(--~gap);align-self:start;width:118px;justify-items:end}
+.~window-actions{display:flex;align-items:center;gap:6px}
+[data-~dialog] button.~studio-entry{height:var(--~control);min-height:var(--~control);padding:0 6px;border:1px solid var(--~border);background:var(--~paper-2);color:var(--~blue-text);font-size:11px;font-weight:650;white-space:nowrap}
+.~window-controls .~clock{width:64px}
+[data-~dialog] .~motion{display:flex;gap:4px;align-items:center;justify-content:center;white-space:nowrap;width:64px;height:var(--~control);min-height:var(--~control);margin-top:4px;padding:0;font-size:12px;color:var(--~blue-text)}
 [data-~dialog] button.~motion:hover:not(:disabled){background:transparent}
 .~motion>span:first-child{font-size:17px}
 .~clock{text-align:center;font-size:10px;line-height:13px;white-space:nowrap;color:var(--~sub)}
@@ -149,7 +151,7 @@ ${MARKET_MOTION_CSS}
 ${COMPANION_CSS}
 @media(max-width:600px){
  [data-~dialog]{height:min(600px,calc(100dvh - 24px))}
- .~header{height:155px;grid-template-columns:minmax(0,1fr) 64px;grid-template-rows:67px 88px;gap:0 8px}
+ .~header{height:155px;grid-template-columns:minmax(0,1fr) 118px;grid-template-rows:67px 88px;gap:0 8px}
  .~header h2{font-size:18px;gap:6px;margin-bottom:4px}
  .~header h2 small{font-size:12px}
  [data-~dialog] .~companion-trigger{grid-column:1/-1;grid-row:2;height:88px}

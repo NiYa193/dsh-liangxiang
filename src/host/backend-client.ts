@@ -1,4 +1,4 @@
-import type { TheaterOrder, TheaterWallet } from '../shared/theater.ts'
+import type { StudioIntent, TheaterWallet } from '../shared/theater.ts'
 import { parseTheaterWallet } from '../shared/theater.ts'
 import { MARKET_SCHEDULE_HEADER } from '../shared/market-v1.ts'
 import { MARKET_SINGLE_RULE_VERSION } from '../domain/market.ts'
@@ -106,7 +106,7 @@ export interface BackendClient {
   history: (afterVersion?: number) => Promise<ParsedHistoryArchive>
   vote: (installationId: string, intent: V1VoteRequest) => Promise<V1VoteResponse>
   market?: (installationId: string) => Promise<MarketState>
-  theater?: (installationId: string, order?: TheaterOrder) => Promise<TheaterWallet>
+  theater?: (installationId: string, order?: StudioIntent) => Promise<TheaterWallet>
   marketPosition?: (installationId: string, intent: MarketPositionRequest) => Promise<MarketPositionResponse>
   marketCandles?: (installationId: string, query?: MarketCandlesQuery) => Promise<MarketCandlesResponse>
   marketHistory?: (installationId: string, query?: MarketHistoryQuery) => Promise<MarketHistoryResponse>
@@ -285,7 +285,7 @@ export function createBackendClient(options: BackendClientOptions): BackendClien
       }
     },
     async theater(installationId, order) {
-      return parseTheaterWallet(order ? await request('/theater/order', { method: 'POST', installationId, body: order }) : await read('/theater', installationId))
+      return parseTheaterWallet(order ? await request('action' in order ? '/theater/radio' : '/theater/order', { method: 'POST', installationId, body: order }) : await read('/theater', installationId))
     },
     async market(installationId) {
       return parseMarketState(await read('/market', installationId))

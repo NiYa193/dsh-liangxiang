@@ -90,6 +90,8 @@ class DuplicateRequestSignal extends Error {}
 export interface BackendServiceDeps {
   /** Only the isolated rehearsal entry opts new business days into the single pool. */
   singlePoolRehearsal?: boolean
+  cappedDailyRehearsal?: boolean
+  studioBroadcast?: (at: number) => V1Broadcast | null
   store: BackendStore
   config: BackendConfig
   clock?: Clock
@@ -104,6 +106,7 @@ export class LiangxiangBackendService {
   private readonly warn: (message: string) => void
   private archiveCheckedBusinessDate: string | null = null
   private readonly marketLedger: MarketLedger
+  private readonly studioBroadcast?: BackendServiceDeps['studioBroadcast']
   // Public decoration follows the published cadence. Never cache wallets,
   // eligibility, identity checks or transaction results here.
   private lifetimeFrame: {
@@ -113,11 +116,12 @@ export class LiangxiangBackendService {
 
   constructor(deps: BackendServiceDeps) {
     this.store = deps.store
+    this.studioBroadcast = deps.studioBroadcast
     this.config = deps.config
     this.clock = deps.clock ?? systemClock
     this.dates = createBusinessDateProvider(deps.config.timezone)
     this.warn = deps.warn ?? ((message) => console.warn(message))
-    this.marketLedger = new MarketLedger(this.store, this.dates.timezone, deps.singlePoolRehearsal, deps.config.singleMarketFrom)
+    this.marketLedger = new MarketLedger(this.store, this.dates.timezone, deps.singlePoolRehearsal, deps.config.singleMarketFrom, deps.cappedDailyRehearsal)
     this.marketLedger.assertSupportedOpenMarkets()
     this.marketLedger.assertTokenThreshold(this.config.tokenPerIncense, this.businessDate())
     this.marketLedger.initializeWallets(this.businessDate(), this.clock.now())
@@ -141,7 +145,7 @@ export class LiangxiangBackendService {
   /** Current low-disruption client notice, or null outside its active window. */
   activeBroadcast(now = this.clock.now()): V1Broadcast | null {
     const row = this.store.activeBroadcast(now)
-    if (row === undefined) return null
+    if (row === undefined) return this.studioBroadcast?.(now) ?? null
     return {
       id: row.id,
       level: row.level,

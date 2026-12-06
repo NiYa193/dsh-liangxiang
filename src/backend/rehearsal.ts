@@ -6,6 +6,7 @@ import { resolveBackendConfig, DEFAULT_BACKEND_LISTEN_BACKLOG } from './config.t
 import { createBackendHttpApi } from './http.ts'
 import { LiangxiangBackendService } from './service.ts'
 import { openBackendStore } from './store.ts'
+import { createBusinessDateProvider } from '../shared/business-date.ts'
 import { createRehearsalClock, validateRehearsalEnvironment } from './rehearsal-safety.ts'
 export { createRehearsalClock, parseRehearsalClock, validateRehearsalEnvironment, rehearsalTickMs, type RehearsalClockControl } from './rehearsal-safety.ts'
 
@@ -15,10 +16,19 @@ export function startRehearsal(env: Record<string, string | undefined> = process
   clock.now() // Validate before opening or migrating any database.
   const config = resolveBackendConfig({ ...env, LIANGXIANG_ALLOW_UNSIGNED: '0', LIANGXIANG_AUTHORITY_MODE: 'DEV_STAGING_ONLY' })
   const store = openBackendStore(paths.databasePath)
+  const dates = createBusinessDateProvider(config.timezone)
+  let theater: RehearsalTheater
+  try {
+    theater = new RehearsalTheater(paths.databasePath + '.theater', undefined, env.LIANGXIANG_REHEARSAL_RADIO_EDITOR
+      ? { editor: env.LIANGXIANG_REHEARSAL_RADIO_EDITOR, now: clock.now, day: dates.businessDateOf,
+          operatorOnAir: at => !!store.activeBroadcast(at) } : undefined)
+  } catch (error) { store.close(); throw error }
   let service: LiangxiangBackendService
-  try { service = new LiangxiangBackendService({ store, config, clock, singlePoolRehearsal: env.LIANGXIANG_REHEARSAL_SINGLE_POOL === '1' }); service.ensureActiveCase() }
-  catch (error) { store.close(); throw error }
-  const theater = new RehearsalTheater(paths.databasePath + '.theater')
+  try {
+    service = new LiangxiangBackendService({ store, config, clock, singlePoolRehearsal: env.LIANGXIANG_REHEARSAL_SINGLE_POOL === '1',
+      cappedDailyRehearsal: true, studioBroadcast: at => theater.liveBroadcast(at) })
+    service.ensureActiveCase()
+  } catch (error) { theater.close(); store.close(); throw error }
   let api: ReturnType<typeof createBackendHttpApi>
   try { api = createBackendHttpApi({ service, store, theater, allowUnsigned: false,
     voteRateLimitPerMinute: config.voteRateLimitPerMinute, voteRateLimitMaxKeys: config.voteRateLimitMaxKeys, voteClock: clock,
