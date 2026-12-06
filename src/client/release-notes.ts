@@ -10,7 +10,7 @@ export const RELEASE_NOTES_DISPLAY_VERSION = RELEASE_NOTES_VERSION.split('-')[0]
 export const RELEASE_NOTES_TITLE = `梁相${RELEASE_NOTES_DISPLAY_VERSION}更新介绍`
 export const RELEASE_NOTES_SLOGAN = '社区起浪，行情跟上。'
 export const RELEASE_NOTES_HIGHLIGHTS = [
-  { icon: 'market', title: '行情更清楚', copy: '三盘香池、投入点一起看，轻点听大肥鱼报预期返还。' },
+  { icon: 'market', title: '一日一梁', copy: '每天一盘，9点起投入或撤回，19点封盘定梁，22点揭晓。' },
   { icon: 'waves', title: '重连更省心', copy: '网络恢复，行情自动跟上；打开失败，稍后自动再试。' },
   { icon: 'waves', title: '上香自己定', copy: '设好间隔和炷数，余香和今日额度都会算进去。' },
   { icon: 'waves', title: '凝香更灵动', copy: '今日凝香、个人余香左右常驻，水草冒泡报到账。' },

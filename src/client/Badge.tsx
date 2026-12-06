@@ -343,11 +343,16 @@ export function LiangxiangBadge(): ReactElement {
     })
   }, [quietRitualReturn])
   const [theaterOpen, setTheaterOpen] = useState(false)
+  const theaterReturnTarget = useRef<HTMLButtonElement | null>(null)
   const closeTheater = useCallback(() => {
     setTheaterOpen(false)
     const keyboard = modalOpenedByKeyboard.current
     quietRitualReturn(keyboard)
-    if (keyboard) requestAnimationFrame(() => anchorRef.current?.querySelector<HTMLButtonElement>('[data-liangxiang-utility-trigger]')?.focus({preventScroll:true}))
+    requestAnimationFrame(() => {
+      const trigger = theaterReturnTarget.current
+      if (keyboard) (trigger?.isConnected ? trigger : buttonRef.current)?.focus({ preventScroll: true })
+      else trigger?.blur()
+    })
   }, [quietRitualReturn])
   const [marketOpen, setMarketOpen] = useState(false)
   const marketReturnTarget = useRef<HTMLButtonElement | null>(null)
@@ -1175,7 +1180,14 @@ export function LiangxiangBadge(): ReactElement {
           onModeConfirm={onModeConfirm}
           onModeCancel={onModeCancel}
           onShowVersion={onShowVersion}
-          onOpenTheater={keyboard => { closeUtility(); modalOpenedByKeyboard.current = keyboard; setTheaterOpen(true) }}
+          onOpenTheater={(trigger, keyboard) => {
+            theaterReturnTarget.current = trigger
+            modalOpenedByKeyboard.current = keyboard
+            setUtilityOpen(false)
+            setReconcilePending(false)
+            setModeConfirmOpen(false)
+            setTheaterOpen(true)
+          }}
           onOpenMarket={(origin, trigger, keyboard) => {
             modalOpenedByKeyboard.current = keyboard
             marketReturnTarget.current = origin === 'panel' ? trigger

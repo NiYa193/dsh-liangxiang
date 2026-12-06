@@ -9,9 +9,10 @@ const endpoint = '/liangxiang/api/theater'
 const styles = `
 [data-liangxiang-theater]{width:min(440px,calc(100vw - 24px));max-height:calc(100dvh - 28px);box-sizing:border-box;margin:auto;padding:16px;border:1px solid var(--liangxiang-main-line);border-radius:16px;background:var(--liangxiang-main-paper);color:var(--liangxiang-main-ink);font:13px/1.5 system-ui;box-shadow:0 12px 48px #10223d45;overflow:auto}
 [data-liangxiang-theater]::backdrop{background:#15223868}
-[data-liangxiang-theater] header,[data-liangxiang-theater] .ticket-line{display:flex;gap:8px;align-items:center;justify-content:space-between}
-[data-liangxiang-theater] header h2{margin:0;font-size:18px}
-[data-liangxiang-theater] .balance{margin-inline-start:auto;color:var(--liangxiang-main-sub);font-variant-numeric:tabular-nums}
+[data-liangxiang-theater] header{display:flex;gap:8px;align-items:center;justify-content:space-between}
+[data-liangxiang-theater] header h2{margin:0;white-space:nowrap;font-size:18px}
+[data-liangxiang-theater] .balance{margin-inline-start:auto;color:var(--liangxiang-main-sub);font-variant-numeric:tabular-nums;text-align:end}
+[data-liangxiang-theater] .balance b{white-space:nowrap}
 [data-liangxiang-theater] .shows{margin:12px 0 10px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
 [data-liangxiang-theater] button:not([data-liangxiang-dialog-close]){font:inherit;cursor:pointer;padding:5px 9px;border:1px solid var(--liangxiang-main-line);border-radius:7px;color:var(--liangxiang-main-deep);background:var(--liangxiang-main-soft)}
 [data-liangxiang-theater] .shows button{text-align:start}
@@ -19,12 +20,16 @@ const styles = `
 [data-liangxiang-theater] button[aria-pressed=true]{outline:1px solid var(--liangxiang-main-blue)}
 [data-liangxiang-theater] button.buy{background:var(--liangxiang-main-fill);color:white}
 [data-liangxiang-theater] button:disabled{opacity:.55;cursor:default}
-[data-liangxiang-theater] .stage{background:#1c293b;border-radius:9px;overflow:hidden;display:grid;place-items:center;aspect-ratio:4/3;width:100%;color:#d5e5fa}
-[data-liangxiang-theater] .stage>*{grid-area:1/1}
-[data-liangxiang-theater] video{display:block;width:100%;height:100%;max-height:44dvh;object-fit:contain}
-[data-liangxiang-theater] .actions{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0}
+[data-liangxiang-theater] .stage{position:relative;background:#1c293b;border-radius:9px;overflow:hidden;display:grid;place-items:center;aspect-ratio:4/3;width:100%;max-height:44dvh;color:#d5e5fa}
+[data-liangxiang-theater] video{position:absolute;inset:0;display:block;width:100%;height:100%;object-fit:contain}
+[data-liangxiang-theater] .actions{display:grid;grid-template-columns:minmax(0,.85fr) minmax(0,1.65fr) minmax(0,1fr);gap:6px;margin:10px 0}
+[data-liangxiang-theater] .actions button{min-width:0;padding:5px 2px;white-space:nowrap;font-size:12px}
 [data-liangxiang-theater] p{margin:6px 0}
-[data-liangxiang-theater] .foot{border-top:1px solid var(--liangxiang-main-line);padding-top:6px;color:var(--liangxiang-main-sub)}
+[data-liangxiang-theater] .foot{display:grid;grid-template-columns:minmax(0,1fr) max-content;align-items:center;gap:6px;box-sizing:content-box;height:26px;border-top:1px solid var(--liangxiang-main-line);padding-top:5px;color:var(--liangxiang-main-sub);font-size:12px;line-height:16px}
+[data-liangxiang-theater] .foot small{color:var(--liangxiang-main-deep);font:inherit}
+[data-liangxiang-theater] .foot button{padding:2px 5px;font-size:12px}
+@media(max-width:400px){[data-liangxiang-theater] header h2{font-size:16px}[data-liangxiang-theater] .balance{display:grid;font-size:12px;line-height:16px}[data-liangxiang-theater] .foot{height:32px}[data-liangxiang-theater] .actions{gap:4px}}
+
 `
 
 export function TheaterDialog({ sound, onClose }: { sound: SoundLevel; onClose(): void }): ReactElement {
@@ -71,7 +76,7 @@ export function TheaterDialog({ sound, onClose }: { sound: SoundLevel; onClose()
     if (!player || !ready || document.hidden) return
     preview.current = intro
     player.currentTime = 0
-    void player.play().catch(() => setMessage('点播放键即可开演。'))
+    void player.play().catch(() => setMessage('请再点播放'))
   }
   async function order(): Promise<void> {
     if (lock.current || !wallet || !ready || wallet.balance < show.price) return
@@ -83,8 +88,8 @@ export function TheaterDialog({ sound, onClose }: { sound: SoundLevel; onClose()
         body:JSON.stringify({program:selected, price:show.price, version:show.sha256, request_id:request}) })
       if (!res.ok) throw Error()
       setWallet(parseTheaterWallet(await res.json()))
-      setMessage('票根收好啦。'); play(false)
-    } catch { setMessage('暂时没收到回执。可重新确认，同一张票只扣一次。') }
+      setMessage('已出票'); play(false)
+    } catch { setMessage('回执待确认，可重试') }
     finally { lock.current = false; setBusy(false) }
   }
   function change(id: ProgramId): void {
@@ -96,22 +101,35 @@ export function TheaterDialog({ sound, onClose }: { sound: SoundLevel; onClose()
     onClick={event => { if (event.target === dialog.current) { const box = dialog.current.getBoundingClientRect()
       if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) onClose() } }}>
     <style>{styles}</style>
-    <header><h2 id="liangxiang-theater-title">大肥鱼点戏台</h2><span className="balance" title={wallet?.balance.toLocaleString('zh-CN')}>试演钱包 <b>{wallet ? formatMarketIncense(wallet.balance) : '—'}</b> 炷</span><DialogCloseButton label="关闭点戏台" onClose={onClose}/></header>
+    <header><h2 id="liangxiang-theater-title">大肥鱼点戏台</h2><span className="balance" title={wallet?.balance.toLocaleString('zh-CN')}><span>试演钱包</span> <b>{wallet ? formatMarketIncense(wallet.balance) : '—'} 炷</b></span><DialogCloseButton label="关闭点戏台" onClose={onClose}/></header>
     <div className="shows">{THEATER_PROGRAMS.map(p => <button key={p.id} disabled={busy} aria-pressed={p.id === selected} onClick={() => change(p.id)}>
       <b>{p.name}</b><span>{p.seconds} 秒 · {wallet?.tickets.some(t => t.program === p.id) ? '已有票根' : formatMarketIncense(p.price) + ' 炷'}</span></button>)}</div>
     <div className="stage"><video key={selected + attempt} ref={video} style={{visibility:ready ? 'visible' : 'hidden'}} src={url || undefined} playsInline preload="auto" controls={!!ticket && ready}
       aria-label={show.name} onLoadedData={event => {if (url && event.currentTarget.currentSrc === url) setReady(true)}} onError={() => {if (url) {setMediaError(true); setReady(false)}}}
-      onTimeUpdate={() => {if (preview.current && video.current && video.current.currentTime >= 1.5) {video.current.pause(); preview.current = false}}}
-      onEnded={() => {if (queue) {change(queue); setQueue(null)} else setMessage('谢幕。凭票根可以随时重看。')}}/>
+      onPlaying={() => setMessage(preview.current ? '引子开演' : '正在放映')}
+      onTimeUpdate={() => {
+        if (preview.current && video.current && video.current.currentTime >= 1.5) {
+          video.current.pause(); preview.current = false; setMessage('引子放完了')
+        }
+      }}
+      onEnded={() => {if (queue) change(queue); else setMessage('谢幕')}}/>
       {!ready && <span role="status">{mediaError ? '样片暂时无法播放' : '正在备片…'}</span>}</div>
     <p>{show.description}</p>
     <div className="actions"><button disabled={!ready || busy} onClick={() => play(true)}>看引子</button>
       {ticket ? <button className="buy" disabled={!ready} onClick={() => play(false)}>凭票重看</button>
         : <button className="buy" disabled={!ready || busy || !wallet || wallet.balance < show.price} onClick={() => void order()}>{busy ? '正在出票…' : '确认点这场 · ' + formatMarketIncense(show.price) + ' 炷'}</button>}
-      <button disabled={busy} onClick={() => setQueue(queue ? null : other.id)}>{queue ? '移出待播' : '下一场排入待播'}</button>
-      {(mediaError || walletError) && <button onClick={() => retry(n => n+1)}>重新载入</button>}</div>
-    <p className="foot" title={wallet && !ticket ? '购票后余 ' + Math.max(0,wallet.balance - show.price).toLocaleString('zh-CN') + ' 炷' : undefined}>{ticket ? '私人票根 · ' + ticket.id.slice(0,8) + ' · 已付 ' + formatMarketIncense(ticket.paid) + ' 炷' :
-      wallet ? '购票后试演钱包余 ' + formatMarketIncense(Math.max(0, wallet.balance - show.price)) + ' 炷 · 仅本人可重看' : walletError ? '试演钱包暂时无法连接。' : '正在读取私人票根…'}</p>
-    {queue && <p>待播 · {other.name}</p>}<p role="status">{message}</p>
+      <button disabled={busy} aria-pressed={queue !== null} aria-label={`${queue ? '移出待播' : '排下一场'}：${other.name}`}
+        onClick={() => setQueue(queue ? null : other.id)}>{queue ? '移出待播' : '排下一场'}</button>
+    </div>
+    <footer className="foot">
+      <span title={ticket?.id ?? (wallet ? '购票后余 ' + Math.max(0,wallet.balance - show.price).toLocaleString('zh-CN') + ' 炷' : undefined)}>
+        {ticket ? <>私人票根 · {ticket.id.slice(0,8)} · 已付 {formatMarketIncense(ticket.paid)} 炷</> :
+          wallet ? <>购票后试演钱包余 {formatMarketIncense(Math.max(0,wallet.balance - show.price))} 炷</> :
+          walletError ? '试演钱包暂时无法连接' : '正在读取私人票根…'}
+      </span>
+      {mediaError || walletError
+        ? <button onClick={() => retry(n => n+1)}>重新载入</button>
+        : <small role="status" aria-live="polite">{message}</small>}
+    </footer>
   </dialog>
 }

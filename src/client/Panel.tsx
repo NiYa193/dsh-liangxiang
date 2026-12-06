@@ -102,7 +102,7 @@ const versionBase = versionSuffixAt < 0 ? PLUGIN_VERSION : PLUGIN_VERSION.slice(
 const versionSuffix = versionSuffixAt < 0 ? '' : PLUGIN_VERSION.slice(versionSuffixAt + 1)
 
 export interface PanelProps {
-  onOpenTheater?: (keyboard: boolean) => void
+  onOpenTheater?: (trigger: HTMLButtonElement, keyboard: boolean) => void
   /** Optional visual inputs from the private rehearsal wrapper. */
   pondPreview?: { water: number | null; sequence: number; amount: number }
   previewControls?: ReactNode
@@ -795,6 +795,18 @@ export function Panel(props: PanelProps): ReactElement {
             {CYCLE_LOCAL_CASE_LABEL}
           </button>
         )}
+        {props.onOpenTheater && <button
+          type="button" data-liangxiang-theater-entry="" aria-label="点戏，打开大肥鱼点戏台" aria-haspopup="dialog"
+          onClick={event => props.onOpenTheater?.(event.currentTarget, event.detail === 0)}
+          style={{ position: 'absolute', top: 0, left: 0, height: 21, padding: '0 5px', display: 'inline-flex',
+            alignItems: 'center', gap: 3, border: `1px solid ${mainColor.line}`, borderRadius: 6,
+            background: mainColor.soft, color: mainColor.deep, font: 'inherit', fontSize: 11, fontWeight: 650, cursor: 'pointer' }}
+        >
+          <svg width="13" height="13" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+            <path d="M2 5h16v3a2 2 0 0 0 0 4v3H2v-3a2 2 0 0 0 0-4Z" strokeLinejoin="round" />
+            <path d="M12.5 6.5v2m0 3v2" strokeLinecap="round" />
+          </svg>点戏
+        </button>}
         <button
           type="button"
           aria-label={`声音：${['无', '小', '中', '大'][soundLevel] ?? ''}`}
@@ -803,7 +815,7 @@ export function Panel(props: PanelProps): ReactElement {
           style={{
             position: 'absolute',
             top: 0,
-            left: 0,
+            ...(props.onOpenTheater ? { right: 26 } : { left: 0 }),
             border: 'none',
             background: 'transparent',
             color: soundLevel > 0 ? color.textSecondary : color.textTertiary,
@@ -1324,7 +1336,6 @@ export function Panel(props: PanelProps): ReactElement {
               >
                 <div data-liangxiang-utility-header="" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', height: '20px', marginBottom: '6px' }}>
                   <strong style={{ fontSize: '12px', letterSpacing: '1px', color: color.textPrimary }}>{UTILITY_LABEL}</strong>
-                  {props.onOpenTheater && <button type="button" style={{marginInlineStart:'auto',marginInlineEnd:8,padding:'1px 6px',border:0,background:'transparent',color:mainColor.deep,font:'inherit',cursor:'pointer'}} onClick={event => props.onOpenTheater?.(event.detail === 0)}>▷ 点戏</button>}
                   <DialogCloseButton compact label="关闭案牍" data-liangxiang-utility-close="" onClose={() => onUtilityClose(true)} />
                 </div>
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px' }}>
