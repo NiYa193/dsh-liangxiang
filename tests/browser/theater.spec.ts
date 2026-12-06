@@ -34,6 +34,7 @@ test('shows the cutoff, keeps original whitespace, and takes additional entries 
   const {desk}=await openDesk(page,'radio')
   await expect(desk.getByRole('button',{name:'请愿上梁小号'})).toHaveAttribute('aria-pressed','true')
   await expect(desk).toContainText('22 点截稿')
+  await expect(desk).toContainText('入选后，你的昵称和原文会在次日零点向全社区播出，展示一天。')
   const name=desk.getByRole('textbox',{name:'昵称'}),message=desk.getByRole('textbox',{name:'广播内容'})
   await expect(desk.getByRole('combobox',{name:'试玩钱包'})).toHaveCount(0)
   await expect(desk).toContainText('可用香火')
@@ -62,6 +63,19 @@ test('shows the cutoff, keeps original whitespace, and takes additional entries 
   await desk.getByRole('button',{name:'再投一份原稿'}).click()
   await expect(desk.getByRole('button',{name:'撤回此稿'})).toHaveCount(2)
   await expect(desk).toContainText('已预留 5 万 炷')
+})
+
+test('failed submissions show a user-facing receipt message', async ({page})=>{
+  await page.route('**/liangxiang/api/theater',route=>route.fulfill({json:{catalog,funding:'community',
+    balance:100_000,server_time:Date.parse('2027-02-01T12:00:00+08:00'),prices:{film:20_000,radio:50_000},tickets:[],radio:{day:'2027-02-01',editor:false,
+      queue:[],live:null,own:null,used:false,paid:0,held:0}}}))
+  await page.route('**/liangxiang/api/theater/radio',route=>route.fulfill({status:503,json:{error:'private-diagnostic-fixture'}}))
+  const {desk}=await openDesk(page,'radio')
+  await desk.getByRole('textbox',{name:'昵称'}).fill('小鱼')
+  await desk.getByRole('textbox',{name:'广播内容'}).fill('明天见')
+  await desk.getByRole('button',{name:/炷并送审/}).click()
+  await expect(desk.getByRole('status')).toHaveText('暂未收到回执，请稍后重试。')
+  await expect(desk).not.toContainText('private-diagnostic-fixture')
 })
 
 test('browsing the first and last films fetches no MP4, and an unplayable purchase cannot debit the wallet', async ({page}) => {

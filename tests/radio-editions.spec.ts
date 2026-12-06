@@ -41,7 +41,7 @@ describe('daily original broadcast',()=>{
     f.set(cutoff)
     expect(()=>f.desk.broadcast('late',f.submit('late',4))).toThrow('截稿')
     expect(f.desk.broadcast('one',f.submit('one',2,original,nickname)).radio!.round!.submissions).toHaveLength(2)
-    expect(()=>f.desk.broadcast('editor',{action:'air',day,id:second.radio!.own!.id})).toThrow('私有')
+    expect(()=>f.desk.broadcast('editor',{action:'air',day,id:second.radio!.own!.id})).toThrow('无权')
     await Promise.all([f.worker.tick(),f.worker.tick()])
     expect(f.select).toHaveBeenCalledOnce()
     expect(f.notify).toHaveBeenCalledOnce()

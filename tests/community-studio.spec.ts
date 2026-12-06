@@ -101,6 +101,26 @@ it('shares one reserve per author, releases only the last withdrawal and atomica
   expect(f.store.database.prepare("SELECT COUNT(*) n FROM incense_wallet_entry WHERE kind='studio_ticket'").get()?.n).toBe(0)
 })
 
+it('returns each author only their own submissions and publishes nothing before actual airing', () => {
+  const f=accounts()
+  f.seed('author-a',100_000)
+  f.seed('author-b',100_000)
+  const first=f.desk.broadcast('author-a',submit('radio-private-first',50_000),start)
+  f.desk.broadcast('author-b',{...submit('radio-private-second',50_000),nickname:'小鲤',message:'在这里等你'},start)
+  f.clock.set(cutoff)
+  f.desk.editions!.pick(day,2,f.desk.editions!.review(day).revision)
+  const wallet=f.desk.forClient(f.desk.state('author-a',cutoff),true)
+  expect(wallet.radio!.round!.submissions).toEqual(first.radio!.round!.submissions)
+  expect(wallet.radio!.queue).toEqual([])
+  expect(JSON.stringify(wallet.radio)).not.toContain('在这里等你')
+  expect(f.desk.liveBroadcast(cutoff)).toBeNull()
+  const injected={id:'test-other',status:'pending',nickname:'小鲤',message:'未公开的原稿'}
+  const fromOlderServer={...wallet,radio:{...wallet.radio,editor:true,queue:[injected],review:{candidates:[injected]},
+    round:{...wallet.radio!.round,choice:2},own:{...wallet.radio!.own,owner:'test-account'}}}
+  const projected=parseTheaterWallet(fromOlderServer)
+  expect(projected.radio).toEqual(wallet.radio)
+})
+
 it('settles once at first actual airing, returns the other holds, and preserves market freezes across worker restarts', async () => {
   const f=accounts(); f.seed('winner',100_000); f.seed('other',200_000)
   const before=f.service.marketState('winner')

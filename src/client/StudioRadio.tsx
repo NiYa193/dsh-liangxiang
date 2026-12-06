@@ -60,20 +60,24 @@ export function StudioRadio({wallet,onWallet,scope,practice,onOrdering,onRefresh
     setNotice('')
     try {
       const res = await fetch(studioUrl('/radio',practice),{method:'POST',headers:{'content-type':'application/json','x-liangxiang-theater':'radio'},body:JSON.stringify(command)})
-      const data = await res.json()
       if (res.status===409 && attached.current) {
         if (command.action==='submit') save({nickname:latest.current.nickname,message:latest.current.message})
         setNotice('报价或今日名额已变，请重新确认');onRefresh();return
       }
-      if (!res.ok) throw Error(typeof data.error === 'string' ? data.error : '未收到回执，请刷新后重试。')
-      const next = parseTheaterWallet(data)
+      if (!res.ok) {
+        if (attached.current) setNotice(res.status===429 ? '请稍后再试。' :
+          res.status===400 ? '请核对昵称和广播内容后再试。' :
+          res.status===402 ? '可用香火不足，请核对余额。' : '暂未收到回执，请稍后重试。')
+        return
+      }
+      const next = parseTheaterWallet(await res.json())
       if (!attached.current) return
       onWallet(next)
       if (command.action === 'submit' && latest.current.request?.id === command.request_id) {
         save({nickname:latest.current.nickname, message:''})
       }
-    } catch(error) {
-      if (attached.current) setNotice(error instanceof Error && !(error instanceof TypeError) ? error.message : '连接中断，重试会核对同一笔。')
+    } catch {
+      if (attached.current) setNotice('暂未收到回执，重试会核对同一笔。')
     } finally {
       lock.current=false
       if (attached.current) {setBusy(false);onOrdering(false)}

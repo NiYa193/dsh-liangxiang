@@ -1,3 +1,4 @@
+import { StudioRequestError } from '../shared/api-error.ts'
 import { THEATER_CATALOG_HEADER, THEATER_PRICING_HEADER } from '../shared/theater.ts'
 import { MARKET_SINGLE_RULE_VERSION } from '../domain/market.ts'
 import { DAILY_VOTE_FULL } from '../shared/incense-quota.ts'
@@ -702,7 +703,11 @@ export function createBackendHttpApi(options: BackendHttpOptions): BackendHttpAp
         const result = desk.forClient(wallet, modern, pricing)
         if (pricing && practiceWallets) result.practices = practiceWallets.map(({id,label})=>({id,label}))
         writeJson(res, 200, result)
-      } catch (error) { writeError(res, 409, 'invalid_request', error instanceof Error ? error.message : '放映台暂时无法处理。') }
+      } catch (error) {
+        if (error instanceof StudioRequestError) writeError(res, 409, 'invalid_request', error.message)
+        else if (error instanceof SyntaxError) writeError(res, 400, 'invalid_request', '请重新确认请求。')
+        else writeError(res, 503, 'internal_error', '暂时无法处理，请稍后再试。')
+      }
       return
     }
     if ((path === `${BACKEND_API_PREFIX}/events` || path.startsWith(`${BACKEND_API_PREFIX}/market/`)

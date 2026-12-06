@@ -1014,6 +1014,8 @@ If the current pinned DSH does not provide a suitable verifiable identity/Token 
 
 ### Privacy
 
+Write interface text, release notes, examples and published reports for their readers. Document what participants submit, how it is processed, what becomes public and when they are charged. Keep private contacts, routing, review destinations, real submissions and deployment-specific access details out of these surfaces. Use synthetic examples in public reports.
+
 Never send/log raw:
 
 - prompts

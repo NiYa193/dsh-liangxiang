@@ -1,3 +1,4 @@
+import { StudioRequestError } from '../shared/api-error.ts'
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { studioAnnouncementText, type V1Broadcast } from '../shared/backend-v1.ts'
@@ -55,35 +56,35 @@ export class RehearsalRadio {
   apply(owner:string, input:unknown, available:number, price:number): void {
     const command = parseRadioCommand(input)
     const now = this.options.now(), day = this.options.day(now)
-    if (command.day !== day) throw Error('已换日，请重新确认。')
+    if (command.day !== day) throw new StudioRequestError('已换日，请重新确认。')
     this.db.prepare("UPDATE studio_radio SET status='expired' WHERE day<? AND status IN ('pending','approved')").run(day)
     if (command.action === 'submit') {
-      if (command.edition) throw Error('当前票房没有启用零点播单，请刷新后重试。')
+      if (command.edition) throw new StudioRequestError('当前票房没有启用零点播单，请刷新后重试。')
       const prior = this.db.prepare('SELECT day,nickname,message,price FROM studio_radio WHERE owner=? AND request=?').get(owner,command.request_id)
       if (prior) {
         if (prior.day !== day || prior.message !== command.message || prior.nickname !== (command.nickname ?? null) ||
-          (command.price !== undefined && command.price !== prior.price)) throw Error('投稿单号已用于另一份稿件。')
+          (command.price !== undefined && command.price !== prior.price)) throw new StudioRequestError('投稿单号已用于另一份稿件。')
         return
       }
-      if (!command.nickname) throw Error('请填写广播昵称后再投稿。')
-      if (this.db.prepare("SELECT 1 FROM studio_radio WHERE day=? AND status IN ('approved','aired')").get(day)) throw Error('今天的播出名额已定。')
-      if (this.db.prepare("SELECT 1 FROM studio_radio WHERE owner=? AND day=? AND status='pending'").get(owner,day)) throw Error('已有一份待审稿件。')
+      if (!command.nickname) throw new StudioRequestError('请填写广播昵称后再投稿。')
+      if (this.db.prepare("SELECT 1 FROM studio_radio WHERE day=? AND status IN ('approved','aired')").get(day)) throw new StudioRequestError('今天的播出名额已定。')
+      if (this.db.prepare("SELECT 1 FROM studio_radio WHERE owner=? AND day=? AND status='pending'").get(owner,day)) throw new StudioRequestError('已有一份待审稿件。')
       const queue = this.db.prepare("SELECT COUNT(*) n FROM studio_radio WHERE day=? AND status='pending'").get(day)!
-      if (Number(queue.n) >= 30) throw Error('今天待审已满，请下次再来。')
-      if ((command.price ?? LEGACY_RADIO_PRICE) !== price) throw Error('请愿报价已变化，请重新确认。')
-      if (available < price) throw Error('试演钱包可用香火不足。')
+      if (Number(queue.n) >= 30) throw new StudioRequestError('今天待审已满，请下次再来。')
+      if ((command.price ?? LEGACY_RADIO_PRICE) !== price) throw new StudioRequestError('请愿报价已变化，请重新确认。')
+      if (available < price) throw new StudioRequestError('试演钱包可用香火不足。')
       this.db.prepare("INSERT INTO studio_radio(id,owner,day,request,nickname,message,status,price) VALUES(?,?,?,?,?,?,'pending',?)")
         .run(randomUUID(),owner,day,command.request_id,command.nickname,command.message,price)
       return
     }
     const row = this.db.prepare('SELECT * FROM studio_radio WHERE id=? AND day=?').get(command.id,day) as Row | undefined
     const cancel = command.action === 'cancel'
-    if (!row || (cancel ? row.owner !== owner : owner !== this.options.editor)) throw Error('当前身份无权操作这份稿件。')
+    if (!row || (cancel ? row.owner !== owner : owner !== this.options.editor)) throw new StudioRequestError('当前身份无权操作这份稿件。')
     const next = ({cancel:'cancelled',approve:'approved',reject:'rejected',air:'aired'} as const)[command.action]
     if (row.status === next) return
-    if (command.action === 'air' ? row.status !== 'approved' : !['pending','approved'].includes(row.status)) throw Error('稿件的状态已改变，请刷新。')
-    if (command.action === 'approve' && this.db.prepare("SELECT 1 FROM studio_radio WHERE day=? AND status IN ('approved','aired')").get(day)) throw Error('今天的播出名额已定。')
-    if (command.action === 'air' && this.options.operatorOnAir?.(now)) throw Error('社区公告正在播出，请稍后再播。')
+    if (command.action === 'air' ? row.status !== 'approved' : !['pending','approved'].includes(row.status)) throw new StudioRequestError('稿件的状态已改变，请刷新。')
+    if (command.action === 'approve' && this.db.prepare("SELECT 1 FROM studio_radio WHERE day=? AND status IN ('approved','aired')").get(day)) throw new StudioRequestError('今天的播出名额已定。')
+    if (command.action === 'air' && this.options.operatorOnAir?.(now)) throw new StudioRequestError('社区公告正在播出，请稍后再播。')
     this.db.prepare('UPDATE studio_radio SET status=?,aired_at=? WHERE id=?').run(next,next === 'aired' ? now : null,row.id)
     if (next === 'aired') this.db.prepare("UPDATE studio_radio SET status='expired' WHERE day=? AND status='pending'").run(day)
   }

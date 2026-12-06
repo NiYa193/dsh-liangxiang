@@ -1,3 +1,4 @@
+import { StudioRequestError } from './api-error.ts'
 import { parseRadioState, type RadioCommand, type RadioState } from './studio-radio.ts'
 
 export interface TheaterProgram {
@@ -61,8 +62,8 @@ export function editionKey(program: string, hash: string): string { return progr
 export function parseTheaterOrder(value: unknown): TheaterOrder {
   const order = value as Partial<TheaterOrder> | null
   if (!order || !validId(order.program) || !validHash(order.version) || Object.keys(order).length !== 4 ||
-      !integer(order.price, 1)) throw Error('场次或票价无效。')
-  if (typeof order.request_id !== 'string' || !/^[a-zA-Z0-9_-]{8,80}$/.test(order.request_id)) throw Error('点播单号无效。')
+      !integer(order.price, 1)) throw new StudioRequestError('场次或票价无效。')
+  if (typeof order.request_id !== 'string' || !/^[a-zA-Z0-9_-]{8,80}$/.test(order.request_id)) throw new StudioRequestError('点播单号无效。')
   return { program: order.program, version: order.version, price: order.price, request_id: order.request_id }
 }
 export function parseTheaterWallet(value: unknown): TheaterWallet {
@@ -77,5 +78,5 @@ export function parseTheaterWallet(value: unknown): TheaterWallet {
     (w.editions !== undefined && (!Array.isArray(w.editions) || !w.editions.every(isProgram)))) throw Error('放映台钱包暂时无法读取。')
   return { balance: w.balance, tickets: w.tickets, ...(w.funding==='community' && {funding:'community' as const}), ...(w.prices && {prices:w.prices,server_time:w.server_time!}),
     ...(w.funding !== 'community' && w.practices && {practices:w.practices}), ...(w.catalog === undefined ? {} : {catalog: parseTheaterCatalog(w.catalog)}),
-    ...(w.editions === undefined ? {} : {editions: w.editions}), ...(w.radio === undefined ? {} : {radio: parseRadioState(w.radio)}) }
+    ...(w.editions === undefined ? {} : {editions: w.editions}), ...(w.radio === undefined ? {} : {radio: parseRadioState(w.radio, w.funding !== 'community')}) }
 }

@@ -27,7 +27,7 @@
   健康检查、安全响应头、快照与历史冷通道通过。
 - 未签名 `GET /v1/bootstrap` 返回 401；已登记客户端仍能完成签名 bootstrap；
   全新安装的独立客户端 则通过公开入梁券完成正式首次登记。
-- 两个独立 macOS 客户端均完成 `dsh-liangxiang@0.8.0` 安装验证；
+- 两个独立 macOS 客户端 均完成 `dsh-liangxiang@0.8.0` 安装验证；
   保留存储的更新路径维持 `storages/liangxiang.json`，全新身份走入梁券/rekey，
   WebUI Host/Client 实际启动通过。
 - 代码库、分发目录和香港活动部署扫描不含旧品牌、旧 IP 或旧端口。

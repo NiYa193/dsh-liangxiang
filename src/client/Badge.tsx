@@ -362,7 +362,7 @@ export function LiangxiangBadge(): ReactElement {
         setWelcomeVisible(false)
       },
       (error: unknown) => {
-        console.warn(`[dsh-liangxiang] welcome mode selection failed: ${error instanceof Error ? error.message : String(error)}`)
+        console.warn('[dsh-liangxiang] welcome mode selection failed', error instanceof LiveTransportError ? error.status : '')
       },
     )
   }, [store])
@@ -833,7 +833,7 @@ export function LiangxiangBadge(): ReactElement {
         }
       },
       (error: unknown) => {
-        console.warn(`[dsh-liangxiang] 打梁失败: ${error instanceof Error ? error.message : String(error)}`)
+        console.warn('[dsh-liangxiang] 打梁失败', error instanceof LiveTransportError ? error.status : '')
         setVoteFeedback(error instanceof LiveTransportError && error.status === 429
           ? VOTE_RATE_LIMITED
           : '打梁失败，请稍后重试')
@@ -996,7 +996,7 @@ export function LiangxiangBadge(): ReactElement {
           : '已进入在线模式 · 重新连接天庭')
       },
       (error: unknown) => {
-        console.warn(`[dsh-liangxiang] mode change failed: ${error instanceof Error ? error.message : String(error)}`)
+        console.warn('[dsh-liangxiang] mode change failed', error instanceof LiveTransportError ? error.status : '')
         setModeConfirmOpen(false)
         setVoteFeedback(target === 'online' ? '无法连接天庭，仍保持离线模式' : '切换离线模式失败，请稍后重试')
       },

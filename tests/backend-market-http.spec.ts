@@ -85,6 +85,20 @@ describe('market HTTP authority and cloud stream', () => {
     expect(h.service.marketState(actor.installationId).wallet.available_incense).toBe(80_001)
   })
 
+  it('keeps storage diagnostics and invalid submission bodies out of public studio errors', async () => {
+    const theater=new RehearsalTheater(':memory:')
+    try {
+      const h=await setup(false,true,theater)
+      vi.spyOn(theater,'state').mockImplementationOnce(()=>{throw Error('fixture-internal-storage-detail')})
+      const state=await fetch(h.base+'/v1/theater',{headers:headers('studio-test-author')})
+      expect(state.status).toBe(503)
+      expect((await state.json()).error).toEqual({code:'internal_error',message:'暂时无法处理，请稍后再试。'})
+      const res=await fetch(h.base+'/v1/theater/radio',{method:'POST',headers:headers('studio-test-author'),body:'{"message": fixture-draft-text}'})
+      expect(res.status).toBe(400)
+      expect((await res.json()).error.message).toBe('请重新确认请求。')
+    } finally {theater.close()}
+  })
+
   it('signs the selected trial wallet, rejects unknown fixtures and keeps the original purse separate',async()=>{
     const original=new RehearsalTheater(':memory:',100_000_000), practice=new RehearsalTheater(':memory:',100_001)
     try {

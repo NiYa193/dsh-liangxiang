@@ -43,7 +43,7 @@ import { generateCommunityKeypair, type CommunityKeypair } from './community-key
 import type { LiangHostService, VoteOutcome } from './service.ts'
 import { UsageProjection, type UsageProjectionSink } from './usage-projection.ts'
 import type { DailyUsageRecord, SessionUsageWatermark } from './usage-ledger.ts'
-import { parseV1SnapshotResponse } from '../shared/backend-v1.ts'
+import { parseV1SnapshotResponse, V1_ERROR_CODES } from '../shared/backend-v1.ts'
 import { MARKET_LEGACY_CANDLE_INTERVAL_MS, reconcileMarketFrame, type MarketCandlesResponse, type MarketHistoryResponse, type MarketPositionRequest, type MarketPositionResponse, type MarketState, type MarketStreamEvent, type MarketWallet } from '../shared/market-v1.ts'
 import type { MarketCandlesQuery, MarketHistoryQuery } from './market-query.ts'
 import { snapshotRefreshMs } from '../shared/snapshot-cadence.ts'
@@ -1167,32 +1167,9 @@ export class BackendLiangService implements LiangHostService {
   }
 
   private reportFailure(label: string, error: unknown): void {
-    if (error instanceof BackendClientError) {
-      if (error.code === 'wallet_has_assets') {
-        this.warn(`[${PLUGIN_PACKAGE_NAME}] community wallet has assets; restore the original identity key to regain access`)
-        return
-      }
-      if (error.code === 'device_conflict') {
-        this.warn(
-          `[${PLUGIN_PACKAGE_NAME}] DEVICE CONFLICT: this device fingerprint is already bound to `
-          + `another installation (the key was re-generated, or the DSH profile was copied from `
-          + `another machine). Recover: mint a fresh key (delete the identity in `
-          + `$DSH_HOME/storages/liangxiang.json / pnpm run reset:identity, then restart) and POST `
-          + `/v1/identity/rekey, or ask the operator to run `
-          + `node lib/backend-cli.js identity unbind.`,
-        )
-        return
-      }
-      if (error.code === 'rekey_cooldown') {
-        this.warn(
-          `[${PLUGIN_PACKAGE_NAME}] REKEY COOLDOWN: ${error.message}. `
-          + `Wait, or ask the operator to run node lib/backend-cli.js identity unbind to force it.`,
-        )
-        return
-      }
-    }
-    const message = error instanceof Error ? error.message : String(error)
-    this.warn(`[${PLUGIN_PACKAGE_NAME}] backend ${label} failed: ${message}`)
+    const status = error instanceof BackendClientError && error.status !== null ? ` HTTP ${error.status}` : ''
+    const code = error instanceof BackendClientError && V1_ERROR_CODES.some(known => known === error.code) ? ` (${error.code})` : ''
+    this.warn(`[${PLUGIN_PACKAGE_NAME}] backend ${label} failed${status}${code}: ${authorityFailureReason(error)}`)
   }
 
   private setAuthorityAvailable(available: boolean): void {
@@ -1230,7 +1207,7 @@ function authorityFailureReason(error: unknown): string {
       case 'admission_ticket_exhausted': return '暂无可用入梁券'
       case 'admission_rate_limited': return '领券人数过多，请稍后重试'
       case 'device_conflict': return '本设备已绑定另一份梁相身份'
-      case 'rekey_proof_required': return '请恢复原身份文件，或联系管理员核实空钱包后解绑设备'
+      case 'rekey_proof_required': return '请恢复原身份文件。若无法恢复，请联系社区支持。'
       case 'rekey_cooldown': return '身份刚刚使用过，请在重置冷却结束后重试'
       case 'wallet_has_assets': return '原身份仍有香火，请恢复原身份凭据后连接；资产已保留'
       case 'wallet_upgrade_required': return WALLET_CLIENT_UPGRADE_HINT

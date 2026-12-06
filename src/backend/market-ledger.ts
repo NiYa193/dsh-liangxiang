@@ -1,3 +1,4 @@
+import { StudioRequestError } from '../shared/api-error.ts'
 import { DAILY_MINT_LIMIT, DAILY_VOTE_LIMIT, type IncenseQuota } from '../shared/incense-quota.ts'
 /** Server-owned cumulative wallet and three sealed pari-mutuel pools. */
 import { MARKET_CAPPED_RULE_VERSION, MARKET_MAX_PROFIT_MULTIPLE, isDailyMarket, marketLockRefunds, MARKET_SINGLE_RULE_VERSION, MARKET_BATCH_HOURS, isMarketRuleVersion, compareMarketRatios, distributeMarketPool, marketBusinessHour, validMarketReference, type MarketRuleVersion } from '../domain/market.ts'
@@ -168,15 +169,15 @@ export class MarketLedger {
     return {
       read: owner => {
         const wallet = this.walletRow(owner)
-        if (wallet?.cumulative_since == null) throw new Error('请先连接社区香火钱包。')
+        if (wallet?.cumulative_since == null) throw new StudioRequestError('请先连接社区香火钱包。')
         return { available_incense: wallet.available, total_incense: wallet.available + wallet.frozen }
       },
       move: (owner, kind:StudioMovement, amount, receipt, at) => {
-        if (!Number.isSafeInteger(amount) || amount <= 0) throw new Error('香火数量无效。')
+        if (!Number.isSafeInteger(amount) || amount <= 0) throw new StudioRequestError('香火数量无效。')
         const available = kind === 'release' ? amount : kind === 'air' ? 0 : -amount
         const frozen = kind === 'reserve' ? amount : kind === 'ticket' ? 0 : -amount
         if (!this.adjust(owner, available, frozen, 'studio:'+kind+':'+receipt, 'studio_'+kind, dates.businessDateOf(at), at)) {
-          throw new Error('可用或预留香火不足。')
+          throw new StudioRequestError('可用或预留香火不足。')
         }
       },
     }

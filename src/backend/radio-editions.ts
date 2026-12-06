@@ -1,3 +1,4 @@
+import { StudioRequestError } from '../shared/api-error.ts'
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { createBusinessDateProvider } from '../shared/business-date.ts'
@@ -99,16 +100,16 @@ export class RadioEditions {
     if(this.pool) owner=JSON.stringify([this.pool.wallet,owner])
     const prior = this.db.prepare(`SELECT * FROM ${this.candidates} WHERE owner=? AND request=?`).get(owner,cmd.request_id)
     if (prior) {
-      if (prior.day!==cmd.day || prior.nickname!==cmd.nickname || prior.message!==cmd.message || prior.price!==cmd.price) throw Error('投稿单号已用于另一份原稿。')
+      if (prior.day!==cmd.day || prior.nickname!==cmd.nickname || prior.message!==cmd.message || prior.price!==cmd.price) throw new StudioRequestError('投稿单号已用于另一份原稿。')
       return
     }
     const now=this.now(), day=radioDay(now)
-    if (day!==cmd.day || now>=radioTimes(day).cutoff) throw Error('本轮已截稿，请在下轮开放后确认。')
-    if (!cmd.edition || !cmd.nickname) throw Error('请在新版请愿页查看投稿说明后再提交。')
+    if (day!==cmd.day || now>=radioTimes(day).cutoff) throw new StudioRequestError('本轮已截稿，请在下轮开放后确认。')
+    if (!cmd.edition || !cmd.nickname) throw new StudioRequestError('请更新梁相，在请愿页确认投稿。')
     const reservation=this.db.prepare(`SELECT price FROM ${this.candidates} WHERE owner=? AND day=? AND status='pending' LIMIT 1`).get(owner,day)
     const price=reservation ? Number(reservation.price) : currentPrice
-    if (cmd.price!==price) throw Error('请愿报价已变化，请重新确认。')
-    if (!reservation && available<price) throw Error('可用香火不足。')
+    if (cmd.price!==price) throw new StudioRequestError('请愿报价已变化，请重新确认。')
+    if (!reservation && available<price) throw new StudioRequestError('可用香火不足。')
     const id=randomUUID()
     if (!reservation) this.funds?.move(owner,'reserve',price,id,now)
     this.db.prepare(`INSERT OR IGNORE INTO ${this.issues}(day) VALUES(?)`).run(day)
@@ -122,9 +123,9 @@ export class RadioEditions {
     if(this.pool) owner=JSON.stringify([this.pool.wallet,owner])
     const row=this.db.prepare(`SELECT owner,day,number,status,price FROM ${this.candidates} WHERE id=?`).get(id)
     if (!row) return false
-    if (row.owner!==owner || row.day!==day) throw Error('当前身份无权撤回这份稿件。')
+    if (row.owner!==owner || row.day!==day) throw new StudioRequestError('当前身份无权撤回这份稿件。')
     if (row.status==='cancelled') return true
-    if (radioDay(this.now())!==day || row.status!=='pending') throw Error('这份稿件已结束。')
+    if (radioDay(this.now())!==day || row.status!=='pending') throw new StudioRequestError('这份稿件已结束。')
     this.db.prepare(`UPDATE ${this.candidates} SET status='cancelled' WHERE id=?`).run(id)
     if (this.funds && !this.db.prepare(`SELECT 1 FROM ${this.candidates} WHERE day=? AND owner=? AND status='pending' LIMIT 1`).get(day,owner)) {
       this.funds.move(owner,'release',Number(row.price),id,this.now())

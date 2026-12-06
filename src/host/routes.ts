@@ -1,7 +1,7 @@
 import { parseRadioCommand } from '../shared/studio-radio.ts'
 import { parseTheaterOrder, LEGACY_PROGRAMS } from '../shared/theater.ts'
 import { theaterMedia } from './theater-media.ts'
-import { apiErrorDetail } from '../shared/api-error.ts'
+import { apiErrorDetail, StudioRequestError } from '../shared/api-error.ts'
 import { ModeUnavailableError } from './mode-error.ts'
 import { OversizedBodyError, readBoundedBody } from '../shared/node-http-body.ts'
 /**
@@ -372,8 +372,10 @@ export function createLiangxiangApi(
         if (owner !== service.marketCacheScope?.()) { writeJson(res, 409, {error:'身份已切换，请重新打开放映台。'}); return }
         writeJson(res, 200, wallet)
       } catch (error) {
-        writeJson(res, error instanceof BackendClientError ? error.status ?? 502 : error instanceof OversizedBodyError ? 413 : 400,
-          {error:error instanceof Error ? error.message : '香火钱包暂时无法读取。'})
+        if (error instanceof StudioRequestError) writeJson(res, 400, {error:error.message})
+        else if (error instanceof SyntaxError) writeJson(res, 400, {error:'请重新确认请求。'})
+        else if (error instanceof OversizedBodyError) writeJson(res, 413, {error:'提交内容过长。'})
+        else writeJson(res, error instanceof BackendClientError ? error.status ?? 502 : 503, {error:'暂时无法处理，请稍后再试。'})
       }
       return
     }
@@ -481,8 +483,8 @@ export function createLiangxiangApi(
           res.setHeader('connection', 'close')
           writeJson(res, 413, { error: 'market body is too large' })
         } else if (error instanceof BackendClientError) {
-          writeJson(res, error.status ?? 502, { error: { code: error.code ?? 'market_unavailable', message: error.message } })
-        } else writeJson(res, 400, { error: error instanceof Error ? error.message : 'invalid market request' })
+          writeJson(res, error.status ?? 502, { error: { code: error.code ?? 'market_unavailable', message: '暂时无法获取行情或确认仓位，请稍后核对。' } })
+        } else writeJson(res, 400, { error: '请重新确认行情或仓位请求。' })
       }
       return
     }
@@ -501,7 +503,7 @@ export function createLiangxiangApi(
         }
         writeJson(res, 200, await service.history(afterVersion))
       } catch (error) {
-        writeJson(res, error instanceof WireError ? 400 : 503, { error: error instanceof Error ? error.message : '档案暂时无法更新' })
+        writeJson(res, error instanceof WireError ? 400 : 503, { error: error instanceof WireError ? '档案查询条件无效。' : '档案暂时无法更新。' })
       }
       return
     }
@@ -567,9 +569,8 @@ export function createLiangxiangApi(
           writeJson(res, 413, { error: `authority-mode body exceeds ${MAX_VOTE_BODY_BYTES} bytes` })
           return
         }
-        const message = error instanceof Error ? error.message : String(error)
         const status = error instanceof ModeUnavailableError ? 503 : 400
-        writeJson(res, status, { error: `authority-mode request failed: ${message}` })
+        writeJson(res, status, { error: '模式切换未完成，请重新确认。' })
         return
       }
       writeJson(res, 200, service.getWireState())

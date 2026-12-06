@@ -1057,7 +1057,7 @@ export class LiangxiangBackendService {
       // A fingerprint is self-reported, not proof of the previous key.
       // Never revoke somebody else's identity based on knowing that string.
       throw new CommunityAuthError(409, 'rekey_proof_required',
-        '设备指纹不能证明旧身份归属。请恢复原身份文件；确认空钱包后，可联系管理员解绑设备。')
+        '请恢复原身份文件。若无法恢复，请联系社区支持。')
     })
     if (response.rekeyed) {
       this.warn(`[liangxiang-backend] rekey: device ${deviceFingerprint.slice(0, 8)}… `
