@@ -492,7 +492,7 @@ export class MarketLedger {
     }
     const ownRows = installation === null ? [] : this.prepare('SELECT * FROM liang_market_position WHERE installation_id=? AND market_id=?')
       .all(installation, market.id) as unknown as PositionRow[]
-    return { id: market.id, case_id: market.case_id, business_date: market.business_date, timezone: market.timezone,
+    return { id: market.id, revision: market.version, case_id: market.case_id, business_date: market.business_date, timezone: market.timezone,
       rule_version: market.rule_version, opens_at: market.opens_at, closes_at: market.closes_at,
       status: market.status, close_point: this.parsePoint(market.close_point), batches: shared.batches.map(batch => {
         const pools = this.pools(market.id, batch.batch, market.version)

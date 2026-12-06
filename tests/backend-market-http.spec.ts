@@ -105,6 +105,33 @@ describe('market HTTP authority and cloud stream', () => {
       } finally { modern.cancel() }
     } finally { oldStream.cancel() }
   })
+  it('shares the revised daily pool with a signed 2.0.0 evening wallet at the same business instant', async () => {
+    const h = await setup(true, true)
+    const modern = h.enroll('new-pool-observer', 6000), legacy = h.enroll('old-pool-trader', 6000)
+    const schedule = {'x-liangxiang-market-schedule':'liangxiang-market-single-v1'}
+    const read = async (who:CommunityKeypair, native:boolean) => parseMarketState(await (await fetch(h.base+'/v1/market',
+      {headers:{...headers(who),...(native ? schedule : {})}})).json())
+    const before = await read(modern,true)
+    async function order(who:CommunityKeypair, native:boolean, amount:number) {
+      const path='/v1/market/position'
+      const body=JSON.stringify({market_id:before.market!.id,batch:native ? 1 : 3,side:native ? 'long':'short',
+        amount,request_id:'paired-'+(native ? 'new':'old')+'-'+amount})
+      const reply=await fetch(h.base+path,{method:'POST',headers:{...headers(who,'POST',path,body),...(native ? schedule : {})},body})
+      expect((await reply.json()).accepted).toBe(true)
+    }
+    await order(modern,true,1000)
+    await order(legacy,false,500)
+    const first=await read(modern,true)
+    await order(legacy,false,5000)
+    const current=await read(modern,true), compatible=await read(legacy,false)
+    expect(current.wallet).toEqual(first.wallet)
+    expect(current.server_time).toBe(first.server_time)
+    expect(current.market!.revision!).toBeGreaterThan(first.market!.revision!)
+    expect(compatible.market!.revision).toBe(current.market!.revision)
+    expect(current.market!.batches[0]).toMatchObject({long_incense:1000,short_incense:5000,position:{side:'long',amount:1000}})
+    expect(compatible.market!.batches[2]).toMatchObject({long_incense:1000,short_incense:5000,position:{side:'short',amount:5000}})
+  })
+
   it('refreshes a same-case initial frame after a business-clock cutoff within one wall second', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     const h = await setup()

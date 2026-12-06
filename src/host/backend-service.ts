@@ -44,7 +44,7 @@ import type { LiangHostService, VoteOutcome } from './service.ts'
 import { UsageProjection, type UsageProjectionSink } from './usage-projection.ts'
 import type { DailyUsageRecord, SessionUsageWatermark } from './usage-ledger.ts'
 import { parseV1SnapshotResponse } from '../shared/backend-v1.ts'
-import { MARKET_LEGACY_CANDLE_INTERVAL_MS, type MarketCandlesResponse, type MarketHistoryResponse, type MarketPositionRequest, type MarketPositionResponse, type MarketState, type MarketStreamEvent, type MarketWallet } from '../shared/market-v1.ts'
+import { MARKET_LEGACY_CANDLE_INTERVAL_MS, reconcileMarketFrame, type MarketCandlesResponse, type MarketHistoryResponse, type MarketPositionRequest, type MarketPositionResponse, type MarketState, type MarketStreamEvent, type MarketWallet } from '../shared/market-v1.ts'
 import type { MarketCandlesQuery, MarketHistoryQuery } from './market-query.ts'
 import { snapshotRefreshMs } from '../shared/snapshot-cadence.ts'
 
@@ -702,13 +702,10 @@ export class BackendLiangService implements LiangHostService {
     // Neither projected balance can order the incoming own-position snapshot.
     const incomingWalletVersion = state.wallet.version
     const previous = this.marketState
-    const privateStale = previous !== null && (state.wallet.version < this.marketWalletVersion
-      || (state.wallet.version === this.marketWalletVersion && state.server_time < previous.server_time))
-    if (privateStale) state = { ...state, wallet: previous.wallet,
-      market: state.server_time >= previous.server_time && state.market !== null && previous.market?.id === state.market.id
-        ? { ...state.market, batches: state.market.batches.map(batch => ({ ...batch,
-          position: previous.market?.batches.find(prior => prior.batch === batch.batch)?.position ?? null })) }
-        : previous.market }
+    if (previous) {
+      const merged = reconcileMarketFrame(previous, state, this.marketWalletVersion)
+      state = { ...state, market:merged.market, wallet:merged.keepPrivate ? previous.wallet : state.wallet }
+    }
     this.marketWalletVersion = Math.max(this.marketWalletVersion, incomingWalletVersion)
     this.marketReadFailure = null
     const wallet = this.personal?.wallet

@@ -155,6 +155,16 @@ export function MarketDialog({ sound = 0, reducedMotion, online, onClose, restor
   const animatedNow = animated && visible && !reducedMotion
   const shownBatch = market?.batches.find(batch => batch.batch === selected)
   const dailyPool = market?.batches.reduce((total, batch) => total + poolAmount(batch), 0n)
+  function readPool(pool: NonNullable<FishReaction['pool']>): string | undefined {
+    if (!market || dailyPool === undefined) return
+    if (pool === 'all') return `今日三盘共${formatMarketIncense(dailyPool)}炷\n${market.batches.map(b => `${marketBatchName(b.batch, single)}${formatMarketIncense(poolAmount(b))}炷`).join(' · ')}`
+    const batch = market.batches.find(b => b.batch === pool)
+    return batch && marketPoolReport(batch, single)
+  }
+  function reportPool(pool: NonNullable<FishReaction['pool']>): void {
+    const text = readPool(pool)
+    if (text) setFishReaction({id:++fishSerial.current,action:'pool',pool,text,deliberate:true})
+  }
   const currentPoint = market?.close_point ?? state?.current_point ?? null
   const currentRatio = pointRatio(currentPoint)
   const currentName = currentRatio === null ? '待开梁' : marketDepthBands(casePresentation?.policyId).find(band => currentRatio >= band.low && (currentRatio < band.high || band.high === 1))?.label
@@ -197,7 +207,7 @@ export function MarketDialog({ sound = 0, reducedMotion, online, onClose, restor
         </div>
         </div>
         <button type="button" className={marketClass('companion-trigger')} aria-label="大肥鱼：播报本盘香池与时间" aria-description={shownBatch && state ? batchReport(shownBatch, state, now, true) : undefined} onClick={() => { if (shownBatch && state) reactFish('report', batchReport(shownBatch, state, now)) }}>
-          <MarketFishCompanion mood={fishMood} animated={animatedNow} visible={visible} reaction={fishReaction} facts={fishFacts} loading={initialLoading} loadingFailed={!state && view.status !== 'loading'} />
+          <MarketFishCompanion mood={fishMood} animated={animatedNow} visible={visible} reaction={fishReaction} facts={fishFacts} readPool={readPool} loading={initialLoading} loadingFailed={!state && view.status !== 'loading'} />
         </button>
         <div className={marketClass('window-controls')}>
         <div className={marketClass('window-actions')}>
@@ -257,11 +267,11 @@ export function MarketDialog({ sound = 0, reducedMotion, online, onClose, restor
             <button type="button" className={marketClass('position')} aria-label={`${currentLabel}，点击听大肥鱼播报`} onClick={() => reactFish('position', `${currentLabel}\n夯${formatMarketIncense(currentPoint?.up_votes ?? 0)} / 拉${formatMarketIncense(currentPoint?.down_votes ?? 0)}，一起看浪～`, true)}>
               <span className={marketClass('metric-label')}>梁位 {currentName && <b>· {currentName}</b>}</span><strong>{marketRatioLabel(currentRatio)}</strong>
             </button>
-            {!single && <button type="button" className={marketClass('pool')} disabled={!market} aria-label={`今日早午晚三盘香池合计${dailyPool?.toLocaleString() ?? '—'}炷，点击听大肥鱼播报`} title="早、午、晚三盘的多空香火合计，随投入和撤回更新" onClick={() => { if (market) reactFish('pool', `今日三盘共${formatMarketIncense(dailyPool!)}炷\n${market.batches.map(batch => `${marketBatchName(batch.batch, single)}${formatMarketIncense(poolAmount(batch))}炷`).join(' · ')}`, true) }}>
+            {!single && <button type="button" className={marketClass('pool')} disabled={!market} aria-label={`今日早午晚三盘香池合计${dailyPool?.toLocaleString() ?? '—'}炷，点击听大肥鱼播报`} title="早、午、晚三盘的多空香火合计，随投入和撤回更新" onClick={() => reportPool('all')}>
               <span className={marketClass('metric-label')}>今日香池</span>
               <strong data-liangxiang-market-total=""><Incense value={dailyPool} /><small>炷</small></strong>
             </button>}
-            <button type="button" className={marketClass('pool')} data-liangxiang-market-pool="" disabled={!shownBatch} aria-describedby="liangxiang-market-reveal" aria-label={shownBatch ? `${marketBatchName(shownBatch.batch, single)}香池，多${shownBatch.long_incense.toLocaleString()}炷，空${shownBatch.short_incense.toLocaleString()}炷，点击听多空比例` : '尚无香池'} onClick={() => { if (shownBatch) reactFish('pool', marketPoolReport(shownBatch, single), true) }}>
+            <button type="button" className={marketClass('pool')} data-liangxiang-market-pool="" disabled={!shownBatch} aria-describedby="liangxiang-market-reveal" aria-label={shownBatch ? `${marketBatchName(shownBatch.batch, single)}香池，多${shownBatch.long_incense.toLocaleString()}炷，空${shownBatch.short_incense.toLocaleString()}炷，点击听多空比例` : '尚无香池'} onClick={() => reportPool(selected)}>
               <span className={marketClass('metric-label')}>{shownBatch ? marketBatchName(shownBatch.batch, single) : ''}香池 <span id="liangxiang-market-reveal" className={marketClass('connection')} data-reveal={view.status === 'live' && market?.status === 'open'} title={single ? '19点封盘定梁，22点结算' : '早、午、晚三盘均在24:00后统一揭晓'}>{view.status === 'live' ? market?.status === 'open' ? <><StageIcon batch={3} />{reveal}</> : market?.status === 'cancelled' ? '已取消' : '已收盘' : '正在重连'}</span></span>
               <strong><Incense value={shownBatch ? poolAmount(shownBatch) : undefined} /><small>炷</small></strong>
             </button>

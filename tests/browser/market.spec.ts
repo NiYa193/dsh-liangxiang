@@ -89,6 +89,28 @@ async function openMarket(page: Parameters<typeof openPanel>[0]) {
   return dialog
 }
 
+test('another participant resizing a position updates both the pool and its open fish report on a paused clock', async ({page}) => {
+  const initial=fixture(), market=initial.market!
+  const frame=(revision:number,short:number,time:number):MarketState => ({
+    ...initial,server_time:time,market:{...market,revision,batches:market.batches.map(b=>b.batch===2 ? {...b,long_incense:10_000,short_incense:short} : b)},
+  })
+  const first=frame(8,500,initial.server_time+25_000)
+  await page.route('**/liangxiang/api/market', route=>route.fulfill({json:first,headers:{'x-liangxiang-cache-scope':'browser-market-scope'}}))
+  await bootInstalledLiangxiang(page)
+  const dialog=await openMarket(page),pool=dialog.locator('[data-liangxiang-market-pool]')
+  await expect(pool).toHaveAccessibleName(/空500炷/)
+  await pool.click()
+  const fish=dialog.locator('[data-speech-key][data-fish-action="pool"]')
+  await expect(fish).toContainText('1.05万')
+  const key=await fish.getAttribute('data-speech-key')
+  await page.evaluate(data=>window.__liangxiangMarketFrame?.(data),frame(9,500_000,initial.server_time))
+  await expect(pool).toContainText('51万')
+  await expect(fish).toContainText('空50万炷')
+  await expect(fish).toHaveAttribute('data-speech-key',key!)
+  await page.evaluate(data=>window.__liangxiangMarketFrame?.(data),frame(8,500,initial.server_time+30_000))
+  await expect(pool).toHaveAccessibleName(/空500,000炷/)
+})
+
 async function expectReadableMarketLayout(dialog: Locator): Promise<void> {
   await expect.poll(() => dialog.evaluate(element => {
     const failures: string[] = []
