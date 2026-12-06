@@ -13,7 +13,9 @@ export function mainPondGeometry(remainingIncense: number): {
   waterDrop: number, waterDepth: number, plantGrowth: number, fishTop: number, fishEligible: boolean,
 } {
   const stock = Number.isFinite(remainingIncense) ? Math.max(0, remainingIncense) : 0
-  const depth = POND_HEIGHT * Math.sqrt(Math.min(1, stock / WATER_CAP))
+  // Give shallow water a visible edge and leave room for changes throughout the upper half.
+  const depth = stock <= 10 ? stock * 1.6 : stock <= 100 ? 16 + (stock - 10) * 28 / 90
+    : 44 + (Math.min(stock, WATER_CAP) - 100) * (POND_HEIGHT - 44) / (WATER_CAP - 100)
   const waterDrop = POND_HEIGHT - depth
   // A complete small plant grows from the bottom. Clipping alone would expose
   // only the tips of a full-size plant in shallow water.
@@ -200,7 +202,7 @@ export function attachMainPanelPondActivity(root: HTMLDivElement): () => void {
     bubble.style.left = `${x - size / 2}px`;bubble.style.top = `${y - size / 2}px`
     root.dataset.bubbleActive = 'true';bubble.hidden = false;bubble.dataset.stage = 'rise'
     bubble.dataset.birthY = String(y);bubble.dataset.surfaceY = String(waterY)
-    const duration = Math.min(1_600, 650 + Math.max(0, y - waterY) * 17)
+    const duration = Math.min(1_250, 480 + Math.max(0, y - waterY) * 13)
     const rise = bubble.animate([{ transform: 'translateY(0px)' }, { transform: `translateY(${waterY - y}px)` }], { duration, easing: 'cubic-bezier(.25,.55,.4,1)', fill: 'forwards' })
     const grow = orb.animate([{ transform: 'scale(.3)', opacity: .42 }, { transform: 'scale(1)', opacity: .72 }], { duration, easing: 'ease-out', fill: 'forwards' })
     animations.add(rise);animations.add(grow)
@@ -226,7 +228,7 @@ export function attachMainPanelPondActivity(root: HTMLDivElement): () => void {
   const tick = (): void => {
     if (!canRun()) return
     if (emit(generation) && pending > 0) pending--
-    wake(pending > 0 ? 500 : 1_200)
+    wake(pending > 0 ? 350 : 1_200)
   }
   const refresh = (): void => {
     const sequence = Number(root.dataset.settlement ?? 0), amount = Number(root.dataset.condensed ?? 0)
@@ -238,7 +240,7 @@ export function attachMainPanelPondActivity(root: HTMLDivElement): () => void {
     geometryKey = key;previousStream = root.dataset.streaming
     if (!canRun()) return
     pending = Math.min(8, pending + count);if (count > 0) receiptBurst = true
-    wake(200)
+    wake(count > 0 ? 40 : 150)
   }
   const observer = new MutationObserver(refresh)
   observer.observe(root, { attributes: true, attributeFilter: ['data-streaming', 'data-water-drop', 'data-active', 'data-motion', 'data-available', 'data-condensed', 'data-settlement'] })

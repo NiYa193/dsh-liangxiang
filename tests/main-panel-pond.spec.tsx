@@ -28,7 +28,7 @@ describe('main panel decorative pond', () => {
     expect(mainPondGeometry(0)).toEqual({ waterDrop: 128, waterDepth: 0, plantGrowth: 0, fishTop: 102, fishEligible: false })
     expect(mainPondGeometry(500)).toEqual({ waterDrop: 0, waterDepth: 128, plantGrowth: 1, fishTop: 80, fishEligible: true })
     expect(mainPondGeometry(499).waterDepth).toBeLessThan(128)
-    expect(mainPondGeometry(125).waterDepth).toBe(64)
+    expect([10, 100, 200, 300, 400, 500].map(stock => mainPondGeometry(stock).waterDepth)).toEqual([16, 44, 65, 86, 107, 128])
     for (const input of [501, 1_000, Number.MAX_SAFE_INTEGER]) expect(mainPondGeometry(input)).toEqual(mainPondGeometry(500))
     for (const input of [-1, NaN, Infinity, -Infinity]) expect(mainPondGeometry(input)).toEqual(mainPondGeometry(0))
     let previousDepth = 0, previousGrowth = 0
