@@ -1,3 +1,4 @@
+import { THEATER_CATALOG_HEADER } from '../shared/theater.ts'
 import { MARKET_SINGLE_RULE_VERSION } from '../domain/market.ts'
 import { DAILY_VOTE_FULL } from '../shared/incense-quota.ts'
 import { OversizedBodyError, readBoundedBody } from '../shared/node-http-body.ts'
@@ -61,7 +62,7 @@ import type { BackendStore } from './store.ts'
 const MAX_BODY_BYTES = 4096
 const EXPECTED_EVENT_SAMPLE_MS = 60_000
 export interface BackendHttpOptions {
-  theater?: Pick<import('./rehearsal-theater.ts').RehearsalTheater, 'state' | 'order' | 'broadcast'>
+  theater?: Pick<import('./rehearsal-theater.ts').RehearsalTheater, 'state' | 'order' | 'broadcast' | 'forClient'>
   service: LiangxiangBackendService
   store: BackendStore
   /** Per-installation vote requests per minute; 0 disables the limit. */
@@ -685,9 +686,10 @@ export function createBackendHttpApi(options: BackendHttpOptions): BackendHttpAp
     if (options.theater && (path === BACKEND_API_PREFIX + '/theater' || path === BACKEND_API_PREFIX + '/theater/order' || path === BACKEND_API_PREFIX + '/theater/radio')) {
       if (url.search) { writeError(res, 400, 'invalid_request', '放映台不接受查询参数。'); return }
       try {
+        const modern = headerValue(req, THEATER_CATALOG_HEADER) === '1'
         const wallet = method === 'GET' ? options.theater.state(installationId)
-          : path.endsWith('/radio') ? options.theater.broadcast(installationId,JSON.parse(rawBody)) : options.theater.order(installationId, JSON.parse(rawBody) as unknown, options.voteClock?.now() ?? Date.now())
-        writeJson(res, 200, wallet)
+          : path.endsWith('/radio') ? options.theater.broadcast(installationId,JSON.parse(rawBody)) : options.theater.order(installationId, JSON.parse(rawBody) as unknown, options.voteClock?.now() ?? Date.now(), !modern)
+        writeJson(res, 200, options.theater.forClient(wallet, modern))
       } catch (error) { writeError(res, 409, 'invalid_request', error instanceof Error ? error.message : '放映台暂时无法处理。') }
       return
     }

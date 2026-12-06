@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ServerResponse } from 'node:http'
 import { RehearsalTheater } from '../src/backend/rehearsal-theater.ts'
-import { THEATER_PROGRAMS, type TheaterWallet } from '../src/shared/theater.ts'
+import { LEGACY_PROGRAMS, type TheaterWallet } from '../src/shared/theater.ts'
 import { createBackendHttpApi } from '../src/backend/http.ts'
 import { generateCommunityKeypair, signRequest, type CommunityKeypair } from '../src/host/community-keys.ts'
 import { DEVICE_HEADER, INSTALLATION_HEADER, PUBLIC_KEY_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER, WALLET_CAPABILITY_HEADER, WALLET_CAPABILITY_VERSION } from '../src/shared/backend-v1.ts'
@@ -69,7 +69,7 @@ describe('market HTTP authority and cloud stream', () => {
       const balances = actors.map(a => h.service.marketState(a.installationId).wallet)
       const path = '/v1/theater/order'
       const responses = await Promise.all(Array.from({length:64},(_,index) => {
-        const program = THEATER_PROGRAMS[index%2]!
+        const program = LEGACY_PROGRAMS[index%2]!
         const actor = actors[Math.floor(index/2)%2]!
         const body = JSON.stringify({program:program.id,version:program.sha256,price:program.price,
           request_id:'order-' + program.id + '-' + Math.floor(index/8)%2})

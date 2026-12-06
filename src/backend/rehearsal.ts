@@ -21,7 +21,7 @@ export function startRehearsal(env: Record<string, string | undefined> = process
   try {
     theater = new RehearsalTheater(paths.databasePath + '.theater', undefined, env.LIANGXIANG_REHEARSAL_RADIO_EDITOR
       ? { editor: env.LIANGXIANG_REHEARSAL_RADIO_EDITOR, now: clock.now, day: dates.businessDateOf,
-          operatorOnAir: at => !!store.activeBroadcast(at) } : undefined)
+          operatorOnAir: at => !!store.activeBroadcast(at) } : undefined, env.LIANGXIANG_REHEARSAL_THEATER_CATALOG)
   } catch (error) { store.close(); throw error }
   let service: LiangxiangBackendService
   try {

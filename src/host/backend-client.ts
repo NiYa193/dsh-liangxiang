@@ -1,5 +1,5 @@
 import type { StudioIntent, TheaterWallet } from '../shared/theater.ts'
-import { parseTheaterWallet } from '../shared/theater.ts'
+import { parseTheaterWallet, THEATER_CATALOG_HEADER } from '../shared/theater.ts'
 import { MARKET_SCHEDULE_HEADER } from '../shared/market-v1.ts'
 import { MARKET_SINGLE_RULE_VERSION } from '../domain/market.ts'
 /**
@@ -138,6 +138,7 @@ export function createBackendClient(options: BackendClientOptions): BackendClien
   const signedHeaders = (method: string, path: string, installationId?: string, rawBody = ''): Record<string, string> => {
     const headers: Record<string, string> = { [LIANGZI_POLICY_HEADER]: LIANGZI_POLICY_VERSION,
       [WALLET_CAPABILITY_HEADER]: WALLET_CAPABILITY_VERSION, [MARKET_SCHEDULE_HEADER]: MARKET_SINGLE_RULE_VERSION }
+    if (path === '/theater' || path.startsWith('/theater/')) headers[THEATER_CATALOG_HEADER] = '1'
     if (installationId !== undefined) headers[INSTALLATION_HEADER] = installationId
     const identity = options.signer?.() ?? null
     if (identity !== null && installationId !== undefined) {

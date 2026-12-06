@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { THEATER_MEDIA_TAG, type TheaterProgram } from '../shared/theater.ts'
+import type { TheaterProgram } from '../shared/theater.ts'
 
 const pending = new Map<string, Promise<Buffer>>()
 const valid = (media: Buffer, program: TheaterProgram): boolean =>
@@ -12,14 +12,17 @@ const valid = (media: Buffer, program: TheaterProgram): boolean =>
 export async function fetchTheaterMedia(program: TheaterProgram, request: typeof fetch = fetch): Promise<Buffer> {
   const target = Buffer.alloc(program.bytes)
   let offset = 0
-  const base = '/liang-today/dsh-liangxiang/releases/download/' + THEATER_MEDIA_TAG + '/'
-  const mirror = 'https://github.com' + base + program.githubFile
+  const base = '/liang-today/dsh-liangxiang/releases/download/' + encodeURIComponent(program.tag) + '/'
+  const mirror = 'https://github.com' + base + encodeURIComponent(program.githubFile)
   const sources = ['https://gitcode.com' + base + encodeURIComponent(program.gitcodeFile), mirror, mirror]
   for (const source of sources) {
     const stop = new AbortController()
-    const timer = setTimeout(() => stop.abort(), 18_000)
+    // Larger films may take longer than the original samples. Keep making progress on a slow link.
+    const idle = setTimeout(() => stop.abort(), 18_000)
+    const deadline = setTimeout(() => stop.abort(), 5 * 60_000)
     try {
       const response = await request(source, { headers: offset ? { Range: 'bytes=' + offset + '-' } : {}, signal: stop.signal })
+      idle.refresh()
       if (response.status === 200) offset = 0
       else if (response.status !== 206 || response.headers.get('content-range') !== 'bytes ' + offset + '-' + (program.bytes - 1) + '/' + program.bytes) {
         throw new Error('unavailable media range')
@@ -31,14 +34,15 @@ export async function fetchTheaterMedia(program: TheaterProgram, request: typeof
           const { value, done } = await reader.read()
           if (done) break
           if (value.length > program.bytes - offset) { offset = 0; throw new Error('oversize media') }
+          idle.refresh()
           target.set(value, offset)
           offset += value.length
         }
       } finally { reader.releaseLock() }
       if (offset === program.bytes && valid(target, program)) return target
     } catch { /* Try the next mirror, retaining only this in-memory prefix. */ }
-    finally { stop.abort(); clearTimeout(timer) }
-    if (source === mirror || offset >= program.bytes) offset = 0
+    finally { stop.abort(); clearTimeout(idle); clearTimeout(deadline) }
+    if (offset >= program.bytes) offset = 0
   }
   throw new Error('节目暂时下载失败，稍后可重试。')
 }

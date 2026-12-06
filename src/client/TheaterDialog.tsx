@@ -1,12 +1,11 @@
-import { StudioRadio } from './StudioRadio.tsx'
-import { useEffect, useRef, useState, type ReactElement } from 'react'
-import { THEATER_PROGRAMS, parseTheaterWallet, type ProgramId, type TheaterWallet } from '../shared/theater.ts'
+import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react'
+import { editionKey, LEGACY_CATALOG, parseTheaterWallet, type TheaterProgram, type TheaterWallet } from '../shared/theater.ts'
 import { DialogCloseButton } from './DialogCloseButton.tsx'
 import { formatMarketIncense } from './market/market-presentation.ts'
-import { randomRequestId } from './request-id.ts'
-import { SOUND_LEVEL_GAIN, type SoundLevel } from './sound.ts'
+import type { SoundLevel } from './sound.ts'
+import { StudioRadio } from './StudioRadio.tsx'
+import { TheaterPlayer } from './TheaterPlayer.tsx'
 
-const endpoint = '/liangxiang/api/theater'
 const styles = `
 [data-liangxiang-theater]{width:min(440px,calc(100vw - 24px));max-height:calc(100dvh - 28px);box-sizing:border-box;margin:auto;padding:16px;border:1px solid var(--liangxiang-main-line);border-radius:16px;background:var(--liangxiang-main-paper);color:var(--liangxiang-main-ink);font:13px/1.5 system-ui;box-shadow:0 12px 48px #10223d45;overflow:auto}
 [data-liangxiang-theater]::backdrop{background:#15223868}
@@ -50,112 +49,103 @@ const styles = `
 [data-liangxiang-theater] .radio-sheet button+button{margin-inline-start:6px}
 @media(max-width:400px){[data-liangxiang-theater] header h2{font-size:16px}[data-liangxiang-theater] .balance{display:grid;font-size:12px;line-height:16px}[data-liangxiang-theater] .foot{height:32px}[data-liangxiang-theater] .actions{gap:4px}}
 
+
+[data-liangxiang-theater]{width:min(480px,calc(100vw - 20px))}
+[data-liangxiang-theater] .library-tools{display:flex;align-items:center;gap:8px;min-height:28px;margin:7px 0 3px}
+[data-liangxiang-theater] .library-tools button{font-size:12px;padding:2px 8px}
+[data-liangxiang-theater] .library-tools .active{background:var(--liangxiang-main-soft);font-weight:650}
+[data-liangxiang-theater] .shows{margin:0 0 9px;padding:2px;box-sizing:border-box;height:146px;overflow-y:auto;overscroll-behavior:contain;align-content:start;grid-auto-rows:43px;gap:5px;scrollbar-width:thin}
+[data-liangxiang-theater] .shows button{min-width:0;overflow:hidden;padding:2px 8px;line-height:17px}
+[data-liangxiang-theater] .shows b,[data-liangxiang-theater] .shows span{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+[data-liangxiang-theater] .stage{max-height:35dvh;background:var(--liangxiang-main-soft);color:var(--liangxiang-main-ink)}
+[data-liangxiang-theater] .film-cover{display:grid;gap:7px;text-align:center;padding:12px 22px}
+[data-liangxiang-theater] .film-cover img{display:block;margin:0 auto;width:80px;height:min(80px,10dvh);object-fit:contain}
+[data-liangxiang-theater] .film-cover strong{font-size:clamp(18px,4vw,25px)}
+[data-liangxiang-theater] .film-cover small,[data-liangxiang-theater] .film-cover span{color:var(--liangxiang-main-sub)}
+[data-liangxiang-theater] .actions select{display:block;min-width:0;width:100%;font:inherit;font-size:12px;padding:4px 2px;color:var(--liangxiang-main-deep);background:var(--liangxiang-main-soft);border:1px solid var(--liangxiang-main-line);border-radius:7px;text-overflow:ellipsis}
+[data-liangxiang-theater] .foot{grid-template-columns:minmax(0,1fr) auto;height:34px}
+[data-liangxiang-theater] .foot small{max-width:15em}
+[data-liangxiang-theater] .foot small button{margin-inline-start:4px}
+@media(max-width:410px){[data-liangxiang-theater] .actions{grid-template-columns:minmax(0,.72fr) minmax(0,1.45fr) minmax(0,1.08fr)}[data-liangxiang-theater] .shows{grid-template-columns:minmax(0,1fr);height:119px;grid-auto-rows:35px}[data-liangxiang-theater] .shows button{display:flex;align-items:center;justify-content:space-between;gap:5px}[data-liangxiang-theater] .shows span{flex-shrink:0}}
 `
 
-export function TheaterDialog({ sound, onClose, scope }: { sound: SoundLevel; onClose(): void; scope:string }): ReactElement {
-  const dialog = useRef<HTMLDialogElement>(null), video = useRef<HTMLVideoElement>(null)
+const keyOf = (p: TheaterProgram) => editionKey(p.id,p.sha256)
+
+export function TheaterDialog({ sound, onClose, scope }: { sound: SoundLevel; onClose(): void; scope: string }): ReactElement {
+  const dialog = useRef<HTMLDialogElement>(null)
   const [section,setSection] = useState<'film'|'radio'>('film')
-  const [selected, select] = useState<ProgramId>('bell'), [queue, setQueue] = useState<ProgramId | null>(null)
-  const [wallet, setWallet] = useState<TheaterWallet | null>(null), [walletError, setWalletError] = useState(false)
-  const [url, setUrl] = useState(''), [ready, setReady] = useState(false), [mediaError, setMediaError] = useState(false)
-  const [message, setMessage] = useState(''), [busy, setBusy] = useState(false), [attempt, retry] = useState(0)
-  const lock = useRef(false), preview = useRef(false), intent = useRef(new Map<ProgramId,string>())
-  const show = THEATER_PROGRAMS.find(p => p.id === selected)!
-  const ticket = wallet?.tickets.find(t => t.program === selected)
-  const other = THEATER_PROGRAMS.find(p => p.id !== selected)!
+  const [receipts,setReceipts] = useState(false), [selected,select] = useState(''), [next,setNext] = useState('')
+  const [wallet,setWallet] = useState<TheaterWallet | null>(null), [walletError,setWalletError] = useState(false)
+  const readVersion = useRef(0), writing = useRef(false)
+  const acceptWallet = useCallback((value: TheaterWallet) => {
+    readVersion.current++
+    setWallet(value); setWalletError(false)
+  }, [])
+  const [ordering,setOrdering] = useState(false), [retry,reload] = useState(0)
+  const catalog = wallet?.catalog ?? LEGACY_CATALOG
+  const live = wallet ? catalog.programs : []
+  const known = new Map([...live,...(wallet?.editions ?? [])].map(p => [keyOf(p),p]))
+  const tickets = new Map(wallet?.tickets.map(t => [editionKey(t.program,t.version),t]))
+  const items = receipts ? [...tickets.keys()].reverse() : live.map(keyOf)
+  const current = (items.includes(selected) ? selected : items[0]) ?? ''
+  const show = known.get(current), ticket = tickets.get(current)
+  const queued = live.find(p => keyOf(p) === next && next !== current)
   useEffect(() => {
     const modal = dialog.current!
     modal.showModal()
-    const pause = (): void => { if (document.hidden) video.current?.pause() }
-    document.addEventListener('visibilitychange', pause)
-    return () => { document.removeEventListener('visibilitychange', pause); video.current?.pause(); modal.close() }
+    return () => modal.close()
   }, [])
   useEffect(() => {
     const stop = new AbortController()
-    setWalletError(false)
-    void fetch(endpoint, {signal:stop.signal, cache:'no-store'}).then(async res => {
-      if (!res.ok) throw Error()
-      const result = parseTheaterWallet(await res.json())
-      if (!stop.signal.aborted) setWallet(result)
-    }).catch(() => { if (!stop.signal.aborted) setWalletError(true) })
-    return () => stop.abort()
-  }, [attempt])
-  useEffect(() => {
-    const stop = new AbortController()
-    let objectUrl = ''
-    setUrl(''); setReady(false); setMessage(''); setMediaError(false); preview.current = false
-    void fetch(endpoint + '/media?id=' + selected, {signal:stop.signal}).then(async res => {
-      if (!res.ok) throw Error()
-      const file = await res.blob()
-      if (!stop.signal.aborted) { objectUrl = URL.createObjectURL(file); setUrl(objectUrl) }
-    }).catch(() => { if (!stop.signal.aborted) setMediaError(true) })
-    return () => { stop.abort(); if (objectUrl) URL.revokeObjectURL(objectUrl) }
-  }, [selected, attempt])
-  useEffect(() => { if (video.current) { video.current.volume = SOUND_LEVEL_GAIN[sound]; video.current.muted = sound === 0 } }, [sound, url])
-  function play(intro: boolean): void {
-    const player = video.current
-    if (!player || !ready || document.hidden) return
-    preview.current = intro
-    player.currentTime = 0
-    void player.play().catch(() => setMessage('请再点播放'))
-  }
-  async function order(): Promise<void> {
-    if (lock.current || !wallet || !ready || wallet.balance < show.price) return
-    lock.current = true; setBusy(true)
-    const request = intent.current.get(selected) ?? randomRequestId()
-    intent.current.set(selected, request)
-    try {
-      const res = await fetch(endpoint + '/order', { method:'POST', headers:{'content-type':'application/json','x-liangxiang-theater':'order'},
-        body:JSON.stringify({program:selected, price:show.price, version:show.sha256, request_id:request}) })
-      if (!res.ok) throw Error()
-      setWallet(parseTheaterWallet(await res.json()))
-      setMessage('已出票'); play(false)
-    } catch { setMessage('回执待确认，可重试') }
-    finally { lock.current = false; setBusy(false) }
-  }
-  function change(id: ProgramId): void {
-    if (lock.current || id === selected) return
-    video.current?.pause(); setReady(false); setUrl(''); setQueue(q => q === id ? null : q); select(id)
+    let loading = false
+    async function refresh(): Promise<void> {
+      if (writing.current || loading || document.hidden) return
+      const before = readVersion.current
+      loading = true
+      try {
+        const res = await fetch('/liangxiang/api/theater',{signal:stop.signal,cache:'no-store'})
+        if (!res.ok) throw Error()
+        const result = parseTheaterWallet(await res.json())
+        if (!stop.signal.aborted && before === readVersion.current && !writing.current) acceptWallet(result)
+      } catch { if (!stop.signal.aborted && before === readVersion.current) setWalletError(true) }
+      finally {loading = false}
+    }
+    void refresh()
+    window.addEventListener('focus',refresh)
+    document.addEventListener('visibilitychange',refresh)
+    return () => {stop.abort();window.removeEventListener('focus',refresh);document.removeEventListener('visibilitychange',refresh)}
+  }, [retry,acceptWallet])
+  function choose(id: string): void {
+    if (ordering) return
+    select(id)
+    if (id === next) setNext('')
   }
   return <dialog ref={dialog} data-liangxiang-theater="" aria-labelledby="liangxiang-theater-title"
-    onCancel={event => {event.preventDefault(); onClose()}} onKeyDown={event => event.stopPropagation()}
-    onClick={event => { if (event.target === dialog.current) { const box = dialog.current.getBoundingClientRect()
-      if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) onClose() } }}>
+    onCancel={event => {event.preventDefault();onClose()}} onKeyDown={event => event.stopPropagation()}
+    onClick={event => {if (event.target === dialog.current) {const box = dialog.current.getBoundingClientRect()
+      if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) onClose()}}}>
     <style>{styles}</style>
     <header><h2 id="liangxiang-theater-title">梁友放映台</h2><span className="balance" title={wallet?.balance.toLocaleString('zh-CN')}><span>试演可用</span> <b>{wallet ? formatMarketIncense(wallet.balance) : '—'} 炷</b></span><DialogCloseButton label="关闭放映台" onClose={onClose}/></header>
-    <nav className="studio-sections" aria-label="放映台栏目"><button aria-pressed={section==='film'} onClick={() => setSection('film')}>节目点播</button>
-      <button aria-pressed={section==='radio'} onClick={() => {video.current?.pause();setSection('radio')}}>梁友广播</button></nav>
-    <div className="studio-body"><div className="film-sheet" aria-hidden={section!=='film'} ref={el => {if (el) el.inert = section !== 'film'}} style={{visibility:section==='film'?'visible':'hidden'}}>
-    <div className="shows">{THEATER_PROGRAMS.map(p => <button key={p.id} disabled={busy} aria-pressed={p.id === selected} onClick={() => change(p.id)}>
-      <b>{p.name}</b><span>{p.seconds} 秒 · {wallet?.tickets.some(t => t.program === p.id) ? '已有票根' : formatMarketIncense(p.price) + ' 炷'}</span></button>)}</div>
-    <div className="stage"><video key={selected + attempt} ref={video} style={{visibility:ready && section==='film' ? 'visible' : 'hidden'}} src={url || undefined} playsInline preload="auto" controls={!!ticket && ready}
-      aria-label={show.name} onLoadedData={event => {if (url && event.currentTarget.currentSrc === url) setReady(true)}} onError={() => {if (url) {setMediaError(true); setReady(false)}}}
-      onPlaying={() => setMessage(preview.current ? '引子开演' : '正在放映')}
-      onTimeUpdate={() => {
-        if (preview.current && video.current && video.current.currentTime >= 1.5) {
-          video.current.pause(); preview.current = false; setMessage('引子放完了')
-        }
-      }}
-      onEnded={() => {if (queue) change(queue); else setMessage('谢幕')}}/>
-      {!ready && <span role="status">{mediaError ? '样片暂时无法播放' : '正在备片…'}</span>}</div>
-    <p>{show.description}</p>
-    <div className="actions"><button disabled={!ready || busy} onClick={() => play(true)}>看引子</button>
-      {ticket ? <button className="buy" disabled={!ready} onClick={() => play(false)}>凭票重看</button>
-        : <button className="buy" disabled={!ready || busy || !wallet || wallet.balance < show.price} onClick={() => void order()}>{busy ? '正在出票…' : '确认点这场 · ' + formatMarketIncense(show.price) + ' 炷'}</button>}
-      <button disabled={busy} aria-pressed={queue !== null} aria-label={`${queue ? '移出待播' : '排下一场'}：${other.name}`}
-        onClick={() => setQueue(queue ? null : other.id)}>{queue ? '移出待播' : '排下一场'}</button>
-    </div>
-    <footer className="foot">
-      <span title={ticket?.id ?? (wallet ? '购票后余 ' + Math.max(0,wallet.balance - show.price).toLocaleString('zh-CN') + ' 炷' : undefined)}>
-        {ticket ? <>私人票根 · {ticket.id.slice(0,8)} · 已付 {formatMarketIncense(ticket.paid)} 炷</> :
-          wallet ? <>购票后试演钱包余 {formatMarketIncense(Math.max(0,wallet.balance - show.price))} 炷</> :
-          walletError ? '试演钱包暂时无法连接' : '正在读取私人票根…'}
-      </span>
-      {mediaError || walletError
-        ? <button onClick={() => retry(n => n+1)}>重新载入</button>
-        : <small role="status" aria-live="polite">{message}</small>}
-    </footer></div>
-      {section==='radio' && <StudioRadio wallet={wallet} scope={scope} onWallet={setWallet}/>}
-    </div>
+    <nav className="studio-sections" aria-label="放映台栏目"><button aria-pressed={section === 'film'} onClick={() => setSection('film')}>节目点播</button>
+      <button disabled={ordering} aria-pressed={section === 'radio'} onClick={() => setSection('radio')}>梁友广播</button></nav>
+    <div className="studio-body"><div className="film-sheet" aria-hidden={section !== 'film'} ref={el => { if (el) el.inert = section !== 'film' }} style={{visibility:section === 'film' ? 'visible' : 'hidden'}}>
+      <div className="library-tools">{tickets.size ? <button disabled={ordering} aria-pressed={!receipts} onClick={() => setReceipts(false)}>节目库 · {live.length}</button> : <strong>节目库 · {live.length}</strong>}
+        {!!tickets.size && <button disabled={ordering} aria-pressed={receipts} onClick={() => setReceipts(true)}>我的票根 · {tickets.size}</button>}</div>
+      <div className="shows" aria-label={receipts ? '购票记录' : '节目库'}>{items.map(key => {
+        const p = known.get(key), t = tickets.get(key)
+        return <button key={key} disabled={ordering} aria-pressed={key === current} onClick={() => choose(key)}>
+          <b>{p?.name ?? t?.program}</b><span>{p ? p.character + ' · ' + Math.round(p.durationMs/1000) + ' 秒' : '历史场次'}{t ? ' · 有票' : ''}{queued && keyOf(queued) === key ? ' · 待播' : ''}</span>
+        </button>
+      })}</div>
+      {show ? <TheaterPlayer key={current} show={show} ticket={ticket} sound={sound} scope={scope} wallet={wallet} visible={section === 'film'}
+        onWallet={acceptWallet} onOrdering={value => {writing.current=value;setOrdering(value)}} onEnded={() => { if (queued) { setReceipts(false); choose(keyOf(queued)) } }}
+        queueControl={<select aria-label="排下一场" disabled={ordering || !live.some(p => keyOf(p) !== current)}
+          value={queued ? keyOf(queued) : ''} onChange={e => setNext(e.currentTarget.value)}>
+          <option value="">{queued ? '清空待播' : '排下一场'}</option>
+          {live.filter(p => keyOf(p) !== current).map(p => <option key={keyOf(p)} value={keyOf(p)}>{p.name}</option>)}
+        </select>}/> : <><div className="stage">{ticket ? '此版片源暂不可用' : walletError ? '试演钱包暂时无法连接' : wallet ? '暂无在映节目' : '正在读取节目库…'}</div>
+          <footer className="foot">{ticket && <span>私人票根 · {ticket.id.slice(0,8)} · 已付 {formatMarketIncense(ticket.paid)} 炷</span>}
+          {walletError && <button onClick={() => reload(n => n+1)}>重新载入</button>}</footer></>}
+    </div>{section === 'radio' && <StudioRadio wallet={wallet} scope={scope} onWallet={acceptWallet}/>}</div>
   </dialog>
 }

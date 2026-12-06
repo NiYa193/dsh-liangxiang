@@ -1,5 +1,5 @@
 import { parseRadioCommand } from '../shared/studio-radio.ts'
-import { parseTheaterOrder, THEATER_PROGRAMS } from '../shared/theater.ts'
+import { parseTheaterOrder, LEGACY_PROGRAMS } from '../shared/theater.ts'
 import { theaterMedia } from './theater-media.ts'
 import { apiErrorDetail } from '../shared/api-error.ts'
 import { ModeUnavailableError } from './mode-error.ts'
@@ -338,10 +338,18 @@ export function createLiangxiangApi(
       return
     }
     if (pathname === '/liangxiang/api/theater/media') {
-      const program = THEATER_PROGRAMS.find(p => p.id === url.searchParams.get('id'))
-      if (!program || [...url.searchParams].length !== 1) { writeJson(res, 400, {error:'无此节目。'}); return }
+      const owner = service.marketCacheScope?.()
+      const id = url.searchParams.get('id'), version = url.searchParams.get('version')
+      if (!id || [...url.searchParams].length !== (version === null ? 1 : 2) ||
+          (version !== null && !/^[a-f0-9]{64}$/.test(version))) { writeJson(res, 400, {error:'无此节目。'}); return }
       try {
+        // Old Hosts and clients address only the two original films by ID. New clients always pin exact bytes.
+        const wallet = version === null ? undefined : await service.theater?.()
+        const films = wallet?.catalog ? [...wallet.catalog.programs, ...(wallet.editions ?? [])] : LEGACY_PROGRAMS
+        const program = films.find(p => p.id === id && (version === null || version === p.sha256))
+        if (!program) { writeJson(res, 404, {error:'本版节目暂不可用。'}); return }
         const media = await theaterMedia(program)
+        if (owner !== service.marketCacheScope?.() || options.isAuthorityModeChanging?.()) { writeJson(res, 409, {error:'身份已切换，请重新打开放映台。'}); return }
         res.writeHead(200, { 'content-type':'video/mp4', 'content-length':media.byteLength, 'cache-control':'private, no-cache', 'x-content-type-options':'nosniff' })
         res.end(media)
       } catch { writeJson(res, 503, {error:'节目暂时无法下载，请重试。'}) }

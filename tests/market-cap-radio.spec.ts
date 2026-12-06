@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os'
 import {marketLockRefunds, distributeMarketPool, type PoolPosition} from '../src/domain/market.ts'
 import {RehearsalTheater} from '../src/backend/rehearsal-theater.ts'
 import {parseRadioCommand, parseRadioState, radioLength, radioLine, RADIO_PRICE} from '../src/shared/studio-radio.ts'
-import {THEATER_PROGRAMS} from '../src/shared/theater.ts'
+import catalog from '../src/backend/theater-catalog.json' with {type:'json'}
 
 describe('five times net profit at lock', () => {
   it('refunds 7,500 at lock, limits rare-side net profit to 2,500 and preserves every whole stick', () => {
@@ -78,7 +78,7 @@ describe('private station daily broadcast',()=>{
       expect(()=>b.broadcast('alice',{...msg,message:'不同稿件'})).toThrow()
       expect(()=>b.broadcast('alice',{...msg,nickname:'另一条鱼'})).toThrow(/单号/)
       expect(a.state('editor').radio?.queue[0]).toMatchObject({nickname:msg.nickname,message:msg.message})
-      const p=THEATER_PROGRAMS[0]
+      const p=catalog.programs[0]!
       expect(()=>a.order('alice',{program:p.id,version:p.sha256,price:p.price,request_id:'buy-ticket'},now)).toThrow(/不足/)
       expect(b.broadcast('bob',msg).radio!.held).toBe(RADIO_PRICE)
       expect(()=>a.broadcast('bob',{action:'approve',day,id})).toThrow(/无权/)
