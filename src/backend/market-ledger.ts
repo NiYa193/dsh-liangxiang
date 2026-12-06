@@ -12,6 +12,7 @@ import {
 import { businessDayEndsAt, createBusinessDateProvider } from '../shared/business-date.ts'
 import { WireError } from '../shared/wire.ts'
 import type { BackendStore, CaseRow, IncenseRow, StatsRow } from './store.ts'
+import type { StudioFunds, StudioMovement } from './studio-funds.ts'
 import { BackendConfigError } from './config.ts'
 
 interface WalletRow { installation_id: string, available: number, frozen: number, token_remainder: number, token_per_incense: number, version: number, cumulative_since: number | null, daily_business_date: string }
@@ -161,6 +162,25 @@ export class MarketLedger {
   }
 
   walletVersion(installation: string): number { return this.walletRow(installation)?.version ?? -1 }
+  /** Studio purchases can only use an already-enabled cumulative community wallet. */
+  studioFunds(): StudioFunds {
+    const dates = createBusinessDateProvider(this.timezone)
+    return {
+      read: owner => {
+        const wallet = this.walletRow(owner)
+        if (wallet?.cumulative_since == null) throw new Error('请先连接社区香火钱包。')
+        return { available_incense: wallet.available, total_incense: wallet.available + wallet.frozen }
+      },
+      move: (owner, kind:StudioMovement, amount, receipt, at) => {
+        if (!Number.isSafeInteger(amount) || amount <= 0) throw new Error('香火数量无效。')
+        const available = kind === 'release' ? amount : kind === 'air' ? 0 : -amount
+        const frozen = kind === 'reserve' ? amount : kind === 'ticket' ? 0 : -amount
+        if (!this.adjust(owner, available, frozen, 'studio:'+kind+':'+receipt, 'studio_'+kind, dates.businessDateOf(at), at)) {
+          throw new Error('可用或预留香火不足。')
+        }
+      },
+    }
+  }
   streamRevision(): string {
     const row = this.prepare('SELECT id,version FROM liang_market ORDER BY business_date DESC LIMIT 1')
       .get() as { id: string, version: number } | undefined

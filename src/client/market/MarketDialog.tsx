@@ -72,8 +72,8 @@ export function MarketDialog({ sound = 0, reducedMotion, online, onClose, restor
   useEffect(() => { if (view.state) loadedMarketOnce = true }, [view.state])
   const [animated, setAnimated] = useState(() => readMarketAnimation(browserMarketStorage(), reducedMotion))
   const [visible, setVisible] = useState(() => typeof document === 'undefined' || !document.hidden)
-  const [studioOpen, setStudioOpen] = useState(false)
-  const studioEntry = useRef<HTMLButtonElement>(null)
+  const [studioSection, setStudioSection] = useState<'film'|'radio'|null>(null)
+  const studioEntry = useRef<HTMLButtonElement | null>(null)
   const [fullscreen, setFullscreen] = useState(false)
   const [popover, setPopover] = useState<'history' | 'rules' | null>(null)
   const [fishReaction, setFishReaction] = useState<FishReaction | null>(null)
@@ -210,8 +210,16 @@ export function MarketDialog({ sound = 0, reducedMotion, online, onClose, restor
           <MarketFishCompanion mood={fishMood} animated={animatedNow} visible={visible} reaction={fishReaction} facts={fishFacts} readPool={readPool} loading={initialLoading} loadingFailed={!state && view.status !== 'loading'} />
         </button>
         <div className={marketClass('window-controls')}>
+        <div className={marketClass('studio-entry')} role="group" aria-label="点映 & 请愿">
+          <button type="button" data-liangxiang-theater-entry="film" aria-haspopup="dialog" onClick={e=>{studioEntry.current=e.currentTarget;setStudioSection('film')}}>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 7 17-4 1 5-17 4zM7 6l3 4m3-5 3 4M4 12v8h17V9"/></svg>
+            <span>点映</span>
+          </button>
+          <button type="button" data-liangxiang-theater-entry="radio" aria-haspopup="dialog" onClick={e=>{studioEntry.current=e.currentTarget;setStudioSection('radio')}}>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 9 5-1 11-4v15L9 15l-5-1zM8 15l2 6h3l-2-5"/></svg><span>请愿</span>
+          </button>
+        </div>
         <div className={marketClass('window-actions')}>
-        <button ref={studioEntry} type="button" className={marketClass('studio-entry')} data-liangxiang-theater-entry="" aria-haspopup="dialog" aria-label="梁友放映台，节目点播与广播" onClick={() => setStudioOpen(true)}>放映台</button>
         <button className={marketClass('fullscreen')} type="button" data-fish-action={fullscreen ? 'restore' : 'fullscreen'} data-liangxiang-market-fullscreen="" aria-label={fullscreen ? '退出全屏香火交易' : '全屏香火交易'} aria-pressed={fullscreen} onClick={() => setFullscreen(!fullscreen)}><svg viewBox="0 0 24 24" aria-hidden="true"><path d={fullscreen ? 'M4 9h5V4M20 9h-5V4M4 15h5v5M20 15h-5v5' : 'M9 4H4v5M15 4h5v5M4 15v5h5M20 15v5h-5'} /></svg></button>
         <DialogCloseButton className={marketClass('close')} label="关闭香火交易" onClose={onClose}
           style={{ color: 'var(--liangxiang-market-sub)', background: 'var(--liangxiang-market-paper-2)', borderColor: 'var(--liangxiang-market-border)' }} />
@@ -304,7 +312,7 @@ export function MarketDialog({ sound = 0, reducedMotion, online, onClose, restor
         </footer>
       </>}
     </div>
-    {studioOpen && <TheaterDialog key={view.scope} scope={view.scope} sound={sound} onClose={() => {setStudioOpen(false);requestAnimationFrame(() => studioEntry.current?.focus({preventScroll:true}))}}/>}
+    {studioSection && <TheaterDialog key={view.scope} initialSection={studioSection} scope={view.scope} sound={sound} onClose={() => {setStudioSection(null);requestAnimationFrame(() => studioEntry.current?.focus({preventScroll:true}))}}/>}
   </div>
 }
 

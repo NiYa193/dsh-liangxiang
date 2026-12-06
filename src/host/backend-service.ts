@@ -625,9 +625,16 @@ export class BackendLiangService implements LiangHostService {
     return run
   }
 
-  async theater(order?: StudioIntent): Promise<TheaterWallet> {
-    if (!this.client.theater) throw new BackendClientError('试演钱包未开放。', 404, 'theater_unavailable')
-    return this.client.theater(this.requireIdentity(), order)
+  async theater(order?: StudioIntent, practice?: string): Promise<TheaterWallet> {
+    if (!this.client.theater) throw new BackendClientError('点映与请愿暂未开放。', 404, 'theater_unavailable')
+    const owner = this.requireIdentity()
+    const generation = this.marketGeneration
+    const wallet = await this.client.theater(owner, order, practice)
+    if (this.disposed || owner !== this.installationId || generation !== this.marketGeneration) {
+      throw new BackendClientError('社区连接已切换，请用原单号核对回执。', 409, 'authority_changed')
+    }
+    if (order && wallet.funding === 'community') void this.refreshBootstrap()
+    return wallet
   }
 
   async marketPosition(intent: MarketPositionRequest): Promise<MarketPositionResponse> {

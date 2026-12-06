@@ -6,6 +6,11 @@ export interface TheaterProgram {
 }
 export interface TheaterCatalog { revision: number; programs: TheaterProgram[] }
 export const THEATER_CATALOG_HEADER = 'x-liangxiang-theater-catalog'
+export const THEATER_PRICING_HEADER = 'x-liangxiang-theater-pricing'
+export const TICKET_VALID_MS = 24 * 60 * 60_000
+export function studioPrices(stock: number): { film:number; radio:number } {
+  return {film:Math.max(20_000, Math.ceil(stock / 10)), radio:Math.max(50_000, Math.ceil(stock / 2))}
+}
 const oldTag = 'media-test-20261205-01'
 // These two editions are the entire repertoire understood by the original trial Host.
 export const LEGACY_PROGRAMS: [TheaterProgram, TheaterProgram] = [
@@ -18,9 +23,16 @@ export const LEGACY_PROGRAMS: [TheaterProgram, TheaterProgram] = [
 ]
 export const LEGACY_CATALOG: TheaterCatalog = { revision: 1, programs: LEGACY_PROGRAMS }
 export interface TheaterOrder { program: string; version: string; price: number; request_id: string }
-export interface TheaterTicket { program: string; version: string; paid: number; at: number; id: string }
+export interface TheaterTicket { program: string; version: string; paid: number; at: number; id: string; expires_at?: number }
+export function validTicket(ticket: TheaterTicket | undefined, at: number): boolean {
+  return !!ticket && (ticket.expires_at === undefined || at < ticket.expires_at)
+}
 export type StudioIntent = TheaterOrder | RadioCommand
-export interface TheaterWallet { balance: number; tickets: TheaterTicket[]; radio?: RadioState; catalog?: TheaterCatalog; editions?: TheaterProgram[] }
+export interface TheaterWallet {
+  funding?: 'community'
+  balance: number; tickets: TheaterTicket[]; radio?: RadioState; catalog?: TheaterCatalog; editions?: TheaterProgram[]
+  prices?: ReturnType<typeof studioPrices>; server_time?: number; practices?: {id:string; label:string}[]
+}
 
 const validId = (s: unknown): s is string => typeof s === 'string' && /^[a-z0-9][a-z0-9-]{0,79}$/.test(s)
 const validHash = (s: unknown): s is string => typeof s === 'string' && /^[a-f0-9]{64}$/.test(s)
@@ -39,9 +51,11 @@ function isProgram(v: unknown): v is TheaterProgram {
 }
 export function parseTheaterCatalog(v: unknown): TheaterCatalog {
   const c = v as Partial<TheaterCatalog> | null
-  if (!c || !integer(c.revision, 1) || !Array.isArray(c.programs) || c.programs.length > 500 ||
-      !c.programs.every(isProgram) || new Set(c.programs.map(p => p.id)).size !== c.programs.length) throw Error('节目目录无效。')
-  return { revision: c.revision, programs: c.programs }
+  if (!c || !integer(c.revision, 1) || !Array.isArray(c.programs) || c.programs.length > 500) throw Error('节目目录无效。')
+  // Catalogs can omit the former per-film price. Earlier trial players still need a numeric field.
+  const programs = c.programs.map(p=>p && typeof p==='object' && !Object.hasOwn(p,'price') ? {...p,price:studioPrices(0).film} : p)
+  if (!programs.every(isProgram) || new Set(programs.map(p=>p.id)).size!==programs.length) throw Error('节目目录无效。')
+  return {revision:c.revision,programs}
 }
 export function editionKey(program: string, hash: string): string { return program + '@' + hash }
 export function parseTheaterOrder(value: unknown): TheaterOrder {
@@ -54,8 +68,14 @@ export function parseTheaterOrder(value: unknown): TheaterOrder {
 export function parseTheaterWallet(value: unknown): TheaterWallet {
   const w = value as Partial<TheaterWallet> | null
   if (!w || !integer(w.balance, 0) || !Array.isArray(w.tickets) || w.tickets.some(t =>
-    !t || !validId(t.program) || !validHash(t.version) || !integer(t.at, 0) || !integer(t.paid, 0) || !label(t.id, 128)) ||
+    !t || !validId(t.program) || !validHash(t.version) || !integer(t.at, 0) || !integer(t.paid, 0) || !label(t.id, 128) ||
+    (t.expires_at !== undefined && !integer(t.expires_at,t.at+1))) ||
+    (w.prices !== undefined && (!w.prices || !integer(w.prices.film,1) || !integer(w.prices.radio,1) ||
+      !integer(w.server_time,0) || w.tickets.some(t=>t.expires_at === undefined))) ||
+    (w.practices !== undefined && (!Array.isArray(w.practices) || w.practices.length>20 ||
+      !w.practices.every(p => p && validId(p.id) && label(p.label,32)))) ||
     (w.editions !== undefined && (!Array.isArray(w.editions) || !w.editions.every(isProgram)))) throw Error('放映台钱包暂时无法读取。')
-  return { balance: w.balance, tickets: w.tickets, ...(w.catalog === undefined ? {} : {catalog: parseTheaterCatalog(w.catalog)}),
+  return { balance: w.balance, tickets: w.tickets, ...(w.funding==='community' && {funding:'community' as const}), ...(w.prices && {prices:w.prices,server_time:w.server_time!}),
+    ...(w.practices && {practices:w.practices}), ...(w.catalog === undefined ? {} : {catalog: parseTheaterCatalog(w.catalog)}),
     ...(w.editions === undefined ? {} : {editions: w.editions}), ...(w.radio === undefined ? {} : {radio: parseRadioState(w.radio)}) }
 }

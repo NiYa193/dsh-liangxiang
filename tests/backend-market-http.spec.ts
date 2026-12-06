@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ServerResponse } from 'node:http'
+import { TheaterBoxOffice } from '../src/backend/theater.ts'
 import { RehearsalTheater } from '../src/backend/rehearsal-theater.ts'
 import { LEGACY_PROGRAMS, type TheaterWallet } from '../src/shared/theater.ts'
-import { createBackendHttpApi } from '../src/backend/http.ts'
+import { createBackendHttpApi, type BackendHttpOptions } from '../src/backend/http.ts'
 import { generateCommunityKeypair, signRequest, type CommunityKeypair } from '../src/host/community-keys.ts'
 import { DEVICE_HEADER, INSTALLATION_HEADER, PUBLIC_KEY_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER, WALLET_CAPABILITY_HEADER, WALLET_CAPABILITY_VERSION } from '../src/shared/backend-v1.ts'
 import { parseMarketState, parseMarketStreamEvent, type MarketStreamEvent } from '../src/shared/market-v1.ts'
@@ -11,9 +12,10 @@ import { createBackendFixture } from './helpers/backend.ts'
 const cleanups: Array<() => Promise<void>> = []
 afterEach(async () => { for (const close of cleanups.splice(0).reverse()) await close(); vi.useRealTimers(); vi.restoreAllMocks() })
 const START = Date.UTC(2026, 7, 16, 1)
-async function setup(signed = false, singlePool = false, theater?: RehearsalTheater) {
+async function setup(signed = false, singlePool = false, theater?: RehearsalTheater | 'community', theaterPractices?: BackendHttpOptions['theaterPractices']) {
   const fixture = createBackendFixture({}, START, singlePool)
-  const api = createBackendHttpApi({ service: fixture.service, store: fixture.store, ...(theater ? {theater} : {}),
+  const boxOffice = theater === 'community' ? new TheaterBoxOffice(fixture.store.database, { ledger:fixture.service.studioFunds() }) : theater
+  const api = createBackendHttpApi({ service: fixture.service, store: fixture.store, ...(boxOffice ? {theater:boxOffice} : {}), ...(theaterPractices && {theaterPractices}),
     voteRateLimitPerMinute: 0, allowUnsigned: !signed, log: () => undefined })
   await new Promise<void>(resolve => api.server.listen(0, '127.0.0.1', resolve))
   const address = api.server.address()
@@ -61,6 +63,39 @@ async function firstEvent(base: string, identity: string | CommunityKeypair, cap
 }
 
 describe('market HTTP authority and cloud stream', () => {
+  it('authenticates paid studio routes, requires current quotes, and debits the same market wallet', async () => {
+    const h=await setup(true,true,'community'), actor=h.enroll('community-media')
+    const path='/v1/theater', post=path+'/order'
+    const priced={'x-liangxiang-theater-catalog':'1','x-liangxiang-theater-pricing':'1'}
+    expect((await fetch(h.base+path)).status).toBe(401)
+    expect((await fetch(h.base+path,{headers:headers(actor,'GET',path)})).status).toBe(412)
+    const forged=path+'?practice=whale'
+    expect((await fetch(h.base+forged,{headers:{...headers(actor,'GET',forged),...priced}})).status).toBe(400)
+    h.store.database.prepare('UPDATE incense_wallet SET available=? WHERE installation_id=?').run(100_001,actor.installationId)
+    const state = await (await fetch(h.base+path,{headers:{...headers(actor,'GET',path),...priced}})).json() as TheaterWallet
+    expect(state.funding).toBe('community')
+    const film=state.catalog!.programs[0]!
+    const body=JSON.stringify({program:film.id,version:film.sha256,price:20_000,request_id:'community-http-sale'})
+    const buy=()=>fetch(h.base+post,{method:'POST',headers:{...headers(actor,'POST',post,body),...priced},body})
+    const results=await Promise.all([buy(),buy()])
+    for (const res of results) {expect(res.status).toBe(200);expect((await res.json()).balance).toBe(80_001)}
+    expect(h.service.marketState(actor.installationId).wallet.available_incense).toBe(80_001)
+  })
+
+  it('signs the selected trial wallet, rejects unknown fixtures and keeps the original purse separate',async()=>{
+    const original=new RehearsalTheater(':memory:',100_000_000), practice=new RehearsalTheater(':memory:',100_001)
+    try {
+      const h=await setup(true,true,original,[{id:'above',label:'临界',desk:practice}])
+      const actor=h.enroll('practice-subwallet'), path='/v1/theater?practice=above'
+      const cap={'x-liangxiang-theater-catalog':'1','x-liangxiang-theater-pricing':'1'}
+      const get=(target:string,signed=target)=>fetch(h.base+target,{headers:{...headers(actor,'GET',signed),...cap}})
+      expect(await (await get(path)).json()).toMatchObject({balance:100_001,prices:{film:20_000,radio:50_001}})
+      expect((await get(path,'/v1/theater')).status).toBe(401)
+      expect((await get('/v1/theater?practice=absent')).status).toBe(400)
+      expect((await get(path+'&practice=above')).status).toBe(400)
+      expect(await (await get('/v1/theater')).json()).toMatchObject({balance:100_000_000,tickets:[]})
+    } finally {original.close();practice.close()}
+  })
   it('keeps large trial purchases private and exact under simultaneous signed retries', async () => {
     const theater = new RehearsalTheater(':memory:')
     try {
@@ -68,19 +103,20 @@ describe('market HTTP authority and cloud stream', () => {
       const actors = [h.enroll('theater-high-a',100),h.enroll('theater-high-b',100)]
       const balances = actors.map(a => h.service.marketState(a.installationId).wallet)
       const path = '/v1/theater/order'
-      const responses = await Promise.all(Array.from({length:64},(_,index) => {
-        const program = LEGACY_PROGRAMS[index%2]!
-        const actor = actors[Math.floor(index/2)%2]!
-        const body = JSON.stringify({program:program.id,version:program.sha256,price:program.price,
-          request_id:'order-' + program.id + '-' + Math.floor(index/8)%2})
-        return fetch(h.base + path,{method:'POST',headers:headers(actor,'POST',path,body),body})
-      }))
-      expect(responses.every(res => res.status === 200)).toBe(true)
+      for (const [wave,program] of LEGACY_PROGRAMS.entries()) {
+        const responses = await Promise.all(Array.from({length:32},(_,index) => {
+          const actor = actors[Math.floor(index/2)%2]!
+          const body = JSON.stringify({program:program.id,version:program.sha256,price:wave===0 ? 10_000_000 : 9_000_000,
+            request_id:'order-' + program.id + '-' + Math.floor(index/8)%2})
+          return fetch(h.base + path,{method:'POST',headers:headers(actor,'POST',path,body),body})
+        }))
+        expect(responses.every(res => res.status === 200)).toBe(true)
+      }
       const tickets = new Set<string>()
       for (const [i,actor] of actors.entries()) {
         const res = await fetch(h.base+'/v1/theater',{headers:headers(actor,'GET','/v1/theater')})
         const wallet = await res.json() as TheaterWallet
-        expect(wallet.balance).toBe(99_980_000)
+        expect(wallet.balance).toBe(81_000_000)
         expect(wallet.tickets).toHaveLength(2)
         for (const t of wallet.tickets) tickets.add(t.id)
         expect(h.service.marketState(actor.installationId).wallet).toEqual(balances[i])

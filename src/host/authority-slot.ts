@@ -66,9 +66,9 @@ export class AuthoritySlot implements LiangHostService {
     return this.inner.market()
   }
 
-  theater(order?: StudioIntent): Promise<TheaterWallet> {
-    if (!this.inner.theater) return Promise.reject(new BackendClientError('此模式未开设试演钱包。', 404, 'theater_unavailable'))
-    return this.inner.theater(order)
+  theater(order?: StudioIntent, practice?: string): Promise<TheaterWallet> {
+    if (!this.inner.theater) return Promise.reject(new BackendClientError('请连接社区后进入点映与请愿。', 404, 'theater_unavailable'))
+    return this.inner.theater(order,practice)
   }
 
   marketPosition(intent: MarketPositionRequest): Promise<MarketPositionResponse> {

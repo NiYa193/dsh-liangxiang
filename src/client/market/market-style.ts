@@ -50,9 +50,14 @@ export const MARKET_DIALOG_CSS = marketCss(`
 [data-~dialog] button.~companion-trigger:hover:not(:disabled){background:transparent}
 .~companion-trigger .~companion{width:100%;flex:1;padding-left:clamp(16px,calc(20% - 44px),48px)}
 .~companion-trigger .~companion-speech{padding:0;background:none;font-size:11px;line-height:1.4}
-.~window-controls{display:grid;gap:var(--~gap);align-self:start;width:118px;justify-items:end}
-.~window-actions{display:flex;align-items:center;gap:6px}
-[data-~dialog] button.~studio-entry{height:var(--~control);min-height:var(--~control);padding:0 6px;border:1px solid var(--~border);background:var(--~paper-2);color:var(--~blue-text);font-size:11px;font-weight:650;white-space:nowrap}
+.~window-controls{display:grid;grid-template-columns:48px 64px;gap:var(--~gap) 6px;align-self:start;width:118px;justify-items:end}
+.~window-actions{display:flex;align-items:center;gap:8px;grid-area:1/2}
+.~window-controls .~motion{grid-area:2/2}.~window-controls .~clock{grid-area:3/2}
+.~studio-entry{grid-area:1/1/4/2;justify-self:stretch;min-height:0;border:1px solid var(--~border);border-radius:8px;background:var(--~paper-2);display:grid;grid-auto-rows:1fr;position:relative}
+[data-~dialog] .~studio-entry button{display:grid;place-content:center;justify-items:center;gap:1px;min-height:0;padding:0;border:0;background:transparent;color:var(--~blue-text);font-family:inherit;font-weight:650;font-size:11px;line-height:1.1}
+.~studio-entry svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round}
+.~studio-entry button+button::before{content:'';position:absolute;top:50%;left:9px;right:9px;border-top:1px solid var(--~border)}
+@media(max-width:600px),(pointer:coarse){.~studio-entry{grid-row:1/3}[data-~dialog] .~studio-entry button{grid-auto-flow:column;align-items:center;gap:2px}.~studio-entry svg{width:13px;height:13px}}
 .~window-controls .~clock{width:64px}
 [data-~dialog] .~motion{display:flex;gap:4px;align-items:center;justify-content:center;white-space:nowrap;width:64px;height:var(--~control);min-height:var(--~control);margin-top:4px;padding:0;font-size:12px;color:var(--~blue-text)}
 [data-~dialog] button.~motion:hover:not(:disabled){background:transparent}
@@ -149,6 +154,7 @@ export const MARKET_DIALOG_CSS = marketCss(`
 .~receipt small{font-size:11px;color:var(--~sub)}
 ${MARKET_MOTION_CSS}
 ${COMPANION_CSS}
+@media(min-width:601px) and (max-width:680px){[data-~dialog]{--~summary:clamp(125px,calc(100vw - 476px),200px)}}
 @media(max-width:600px){
  [data-~dialog]{height:min(600px,calc(100dvh - 24px))}
  .~header{height:155px;grid-template-columns:minmax(0,1fr) 118px;grid-template-rows:67px 88px;gap:0 8px}
@@ -159,6 +165,7 @@ ${COMPANION_CSS}
  .~companion-trigger .~companion>svg{width:84px;height:88px}
  .~window-controls{grid-column:2;grid-row:1}
  .~chart{min-height:212px}
+ .~chart-toolbar{width:min(var(--~summary),calc(100% - 126px))}
  .~footer{height:auto;min-height:46px;grid-template-columns:1fr;gap:2px;padding-top:4px}
  .~footer-actions{border-left:0;padding-left:0;grid-template-columns:max-content max-content;justify-content:end;gap:16px}
  [data-~dialog] .~footer-actions>button{min-height:24px;padding:2px 0}
@@ -187,8 +194,10 @@ ${COMPANION_CSS}
  .~header h2 i{width:3px;height:3px}
  .~wallet{font-size:9px}
  .~wallet strong{font-size:12px}
- .~chart-toolbar{gap:4px}
- [data-~dialog] .~chart-toolbar button{padding:3px 5px}
+ .~chart-toolbar{gap:2px}
+ .~chart-toolbar>div{gap:1px}
+ .~chart-window{max-width:100%;white-space:normal;overflow-wrap:anywhere;text-align:right;line-height:12px}
+ [data-~dialog] .~chart-toolbar button{padding:3px}
  .~stage-tabs [data-has-position=true] em,.~stage-tabs svg{display:none}
  .~stage-tabs :is(strong,small){gap:3px;font-size:10px}
  .~stage-tabs b{font-size:11px}

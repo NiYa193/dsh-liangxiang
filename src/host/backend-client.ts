@@ -1,5 +1,5 @@
 import type { StudioIntent, TheaterWallet } from '../shared/theater.ts'
-import { parseTheaterWallet, THEATER_CATALOG_HEADER } from '../shared/theater.ts'
+import { parseTheaterWallet, THEATER_CATALOG_HEADER, THEATER_PRICING_HEADER } from '../shared/theater.ts'
 import { MARKET_SCHEDULE_HEADER } from '../shared/market-v1.ts'
 import { MARKET_SINGLE_RULE_VERSION } from '../domain/market.ts'
 /**
@@ -106,7 +106,7 @@ export interface BackendClient {
   history: (afterVersion?: number) => Promise<ParsedHistoryArchive>
   vote: (installationId: string, intent: V1VoteRequest) => Promise<V1VoteResponse>
   market?: (installationId: string) => Promise<MarketState>
-  theater?: (installationId: string, order?: StudioIntent) => Promise<TheaterWallet>
+  theater?: (installationId: string, order?: StudioIntent, practice?: string) => Promise<TheaterWallet>
   marketPosition?: (installationId: string, intent: MarketPositionRequest) => Promise<MarketPositionResponse>
   marketCandles?: (installationId: string, query?: MarketCandlesQuery) => Promise<MarketCandlesResponse>
   marketHistory?: (installationId: string, query?: MarketHistoryQuery) => Promise<MarketHistoryResponse>
@@ -138,7 +138,10 @@ export function createBackendClient(options: BackendClientOptions): BackendClien
   const signedHeaders = (method: string, path: string, installationId?: string, rawBody = ''): Record<string, string> => {
     const headers: Record<string, string> = { [LIANGZI_POLICY_HEADER]: LIANGZI_POLICY_VERSION,
       [WALLET_CAPABILITY_HEADER]: WALLET_CAPABILITY_VERSION, [MARKET_SCHEDULE_HEADER]: MARKET_SINGLE_RULE_VERSION }
-    if (path === '/theater' || path.startsWith('/theater/')) headers[THEATER_CATALOG_HEADER] = '1'
+    if (path.split('?')[0] === '/theater' || path.startsWith('/theater/')) {
+      headers[THEATER_CATALOG_HEADER] = '1'
+      headers[THEATER_PRICING_HEADER] = '1'
+    }
     if (installationId !== undefined) headers[INSTALLATION_HEADER] = installationId
     const identity = options.signer?.() ?? null
     if (identity !== null && installationId !== undefined) {
@@ -285,8 +288,9 @@ export function createBackendClient(options: BackendClientOptions): BackendClien
         return completeV1VoteResponse(envelope, published.global_snapshot)
       }
     },
-    async theater(installationId, order) {
-      return parseTheaterWallet(order ? await request('action' in order ? '/theater/radio' : '/theater/order', { method: 'POST', installationId, body: order }) : await read('/theater', installationId))
+    async theater(installationId, order, practice) {
+      const query = practice ? '?practice='+encodeURIComponent(practice) : ''
+      return parseTheaterWallet(order ? await request(('action' in order ? '/theater/radio' : '/theater/order')+query, { method: 'POST', installationId, body: order }) : await read('/theater'+query, installationId))
     },
     async market(installationId) {
       return parseMarketState(await read('/market', installationId))

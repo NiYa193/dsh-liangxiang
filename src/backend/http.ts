@@ -1,4 +1,4 @@
-import { THEATER_CATALOG_HEADER } from '../shared/theater.ts'
+import { THEATER_CATALOG_HEADER, THEATER_PRICING_HEADER } from '../shared/theater.ts'
 import { MARKET_SINGLE_RULE_VERSION } from '../domain/market.ts'
 import { DAILY_VOTE_FULL } from '../shared/incense-quota.ts'
 import { OversizedBodyError, readBoundedBody } from '../shared/node-http-body.ts'
@@ -62,7 +62,8 @@ import type { BackendStore } from './store.ts'
 const MAX_BODY_BYTES = 4096
 const EXPECTED_EVENT_SAMPLE_MS = 60_000
 export interface BackendHttpOptions {
-  theater?: Pick<import('./rehearsal-theater.ts').RehearsalTheater, 'state' | 'order' | 'broadcast' | 'forClient'>
+  theater?: Pick<import('./theater.ts').TheaterBoxOffice, 'community' | 'state' | 'order' | 'broadcast' | 'forClient'>
+  theaterPractices?: {id:string; label:string; desk:NonNullable<BackendHttpOptions['theater']>}[]
   service: LiangxiangBackendService
   store: BackendStore
   /** Per-installation vote requests per minute; 0 disables the limit. */
@@ -684,12 +685,22 @@ export function createBackendHttpApi(options: BackendHttpOptions): BackendHttpAp
     }
 
     if (options.theater && (path === BACKEND_API_PREFIX + '/theater' || path === BACKEND_API_PREFIX + '/theater/order' || path === BACKEND_API_PREFIX + '/theater/radio')) {
-      if (url.search) { writeError(res, 400, 'invalid_request', '放映台不接受查询参数。'); return }
+      const practice = url.searchParams.get('practice')
+      const desk = practice === null ? options.theater : options.theaterPractices?.find(p=>p.id===practice)?.desk
+      if (!desk || [...url.searchParams].length !== (practice === null ? 0 : 1)) {writeError(res,400,'invalid_request','试玩钱包不存在。');return}
       try {
         const modern = headerValue(req, THEATER_CATALOG_HEADER) === '1'
-        const wallet = method === 'GET' ? options.theater.state(installationId)
-          : path.endsWith('/radio') ? options.theater.broadcast(installationId,JSON.parse(rawBody)) : options.theater.order(installationId, JSON.parse(rawBody) as unknown, options.voteClock?.now() ?? Date.now(), !modern)
-        writeJson(res, 200, options.theater.forClient(wallet, modern))
+        const pricing = headerValue(req, THEATER_PRICING_HEADER) === '1'
+        if (desk.community && (!modern || !pricing || headerValue(req,WALLET_CAPABILITY_HEADER)!==WALLET_CAPABILITY_VERSION)) {
+          writeValidationError(res,new LegacyWalletUpgradeRequiredError())
+          return
+        }
+        const now = options.voteClock?.now() ?? Date.now()
+        const wallet = method === 'GET' ? desk.state(installationId,now)
+          : path.endsWith('/radio') ? desk.broadcast(installationId,JSON.parse(rawBody),now) : desk.order(installationId, JSON.parse(rawBody) as unknown, now, !modern)
+        const result = desk.forClient(wallet, modern, pricing)
+        if (pricing && options.theaterPractices) result.practices = options.theaterPractices.map(({id,label})=>({id,label}))
+        writeJson(res, 200, result)
       } catch (error) { writeError(res, 409, 'invalid_request', error instanceof Error ? error.message : '放映台暂时无法处理。') }
       return
     }

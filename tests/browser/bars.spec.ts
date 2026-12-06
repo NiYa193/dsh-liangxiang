@@ -266,6 +266,17 @@ test('unified K line has numeric axes, separate OHLC, keyboard reading and rever
         })
       })
       expect(edgeChecks.filter(check => !check.fits)).toEqual([])
+      const zoomIn = chart.getByRole('button', { name: '放大走势' })
+      for (let step = 0; step < 6; step++) {
+        const zoomBounds = (await chart.getByRole('group', { name: '图表缩放' }).boundingBox())!
+        const range = (await chart.locator('output[aria-label="走势时间范围"]').boundingBox())!
+        expect(range.x).toBeGreaterThanOrEqual(zoomBounds.x + zoomBounds.width)
+        const toolbar = (await chart.locator('.liangxiang-market-chart-toolbar').boundingBox())!
+        expect(range.x + range.width).toBeLessThanOrEqual(toolbar.x + toolbar.width + 1)
+        expect(range.height).toBeLessThanOrEqual(toolbar.height + 1)
+        if (await zoomIn.isDisabled()) break
+        await zoomIn.click()
+      }
       const fish = (await dialog.locator('[data-liangxiang-market-main-whale]').boundingBox())!
       const caption = (await dialog.locator('.liangxiang-market-header-copy').boundingBox())!
       const speech = (await dialog.locator('.liangxiang-market-companion-speech').boundingBox())!

@@ -340,11 +340,13 @@ export function createLiangxiangApi(
     if (pathname === '/liangxiang/api/theater/media') {
       const owner = service.marketCacheScope?.()
       const id = url.searchParams.get('id'), version = url.searchParams.get('version')
-      if (!id || [...url.searchParams].length !== (version === null ? 1 : 2) ||
+      const practice = url.searchParams.get('practice') ?? undefined
+      if (!id || [...url.searchParams].length !== (version === null ? 1 : 2) + (practice ? 1 : 0) ||
+          (practice !== undefined && !/^[a-z0-9-]{1,32}$/.test(practice)) ||
           (version !== null && !/^[a-f0-9]{64}$/.test(version))) { writeJson(res, 400, {error:'无此节目。'}); return }
       try {
         // Old Hosts and clients address only the two original films by ID. New clients always pin exact bytes.
-        const wallet = version === null ? undefined : await service.theater?.()
+        const wallet = version === null ? undefined : await service.theater?.(undefined,practice)
         const films = wallet?.catalog ? [...wallet.catalog.programs, ...(wallet.editions ?? [])] : LEGACY_PROGRAMS
         const program = films.find(p => p.id === id && (version === null || version === p.sha256))
         if (!program) { writeJson(res, 404, {error:'本版节目暂不可用。'}); return }
@@ -356,8 +358,9 @@ export function createLiangxiangApi(
       return
     }
     if (pathname === '/liangxiang/api/theater' || pathname === '/liangxiang/api/theater/order' || pathname === '/liangxiang/api/theater/radio') {
-      if (!service.theater || options.isAuthorityModeChanging?.()) { writeJson(res, 503, {error:'试演钱包尚未就绪。'}); return }
-      if (url.search) { writeJson(res, 400, {error:'无效的放映台请求。'}); return }
+      if (!service.theater || options.isAuthorityModeChanging?.()) { writeJson(res, 503, {error:'香火钱包尚未就绪。'}); return }
+      const practice = url.searchParams.get('practice') ?? undefined
+      if (url.search && (!practice || [...url.searchParams].length !== 1 || !/^[a-z0-9-]{1,32}$/.test(practice))) { writeJson(res, 400, {error:'无效的放映台请求。'}); return }
       if (req.method === 'POST' && (!req.headers['content-type']?.startsWith('application/json') || req.headers['x-liangxiang-theater'] !== (pathname.endsWith('/radio') ? 'radio' : 'order'))) {
         writeJson(res, 415, {error:'请在放映台确认操作。'}); return
       }
@@ -365,12 +368,12 @@ export function createLiangxiangApi(
       try {
         const parse = pathname.endsWith('/radio') ? parseRadioCommand : parseTheaterOrder
         const order = req.method === 'POST' ? parse(JSON.parse(await readBoundedBody(req, MAX_VOTE_BODY_BYTES))) : undefined
-        const wallet = await service.theater(order)
+        const wallet = await service.theater(order,practice)
         if (owner !== service.marketCacheScope?.()) { writeJson(res, 409, {error:'身份已切换，请重新打开放映台。'}); return }
         writeJson(res, 200, wallet)
       } catch (error) {
         writeJson(res, error instanceof BackendClientError ? error.status ?? 502 : error instanceof OversizedBodyError ? 413 : 400,
-          {error:error instanceof Error ? error.message : '试演钱包暂时无法读取。'})
+          {error:error instanceof Error ? error.message : '香火钱包暂时无法读取。'})
       }
       return
     }

@@ -88,7 +88,8 @@ import { MARKET_CANDLE_INTERVAL_MS, parseMarketCandleInterval, type MarketCandle
 class DuplicateRequestSignal extends Error {}
 
 export interface BackendServiceDeps {
-  /** Only the isolated rehearsal entry opts new business days into the single pool. */
+  /** New community markets use the daily rules. Existing markets keep their recorded policy. */
+  communityMarkets?: boolean
   singlePoolRehearsal?: boolean
   cappedDailyRehearsal?: boolean
   studioBroadcast?: (at: number) => V1Broadcast | null
@@ -121,7 +122,9 @@ export class LiangxiangBackendService {
     this.clock = deps.clock ?? systemClock
     this.dates = createBusinessDateProvider(deps.config.timezone)
     this.warn = deps.warn ?? ((message) => console.warn(message))
-    this.marketLedger = new MarketLedger(this.store, this.dates.timezone, deps.singlePoolRehearsal, deps.config.singleMarketFrom, deps.cappedDailyRehearsal)
+    const singlePool = deps.singlePoolRehearsal || (deps.communityMarkets && !deps.config.singleMarketFrom)
+    this.marketLedger = new MarketLedger(this.store, this.dates.timezone, singlePool,
+      deps.config.singleMarketFrom, deps.communityMarkets || deps.cappedDailyRehearsal)
     this.marketLedger.assertSupportedOpenMarkets()
     this.marketLedger.assertTokenThreshold(this.config.tokenPerIncense, this.businessDate())
     this.marketLedger.initializeWallets(this.businessDate(), this.clock.now())
@@ -774,6 +777,7 @@ export class LiangxiangBackendService {
 
   marketGlobalStreamVersion(): string { return this.marketLedger.streamRevision() }
   marketWalletVersion(installationId: string): number { return this.marketLedger.walletVersion(installationId) }
+  studioFunds() { return this.marketLedger.studioFunds() }
 
   marketCurrentCandle(): MarketCandlesResponse['candles'][number] | undefined {
     const active = this.ensureActiveCase()

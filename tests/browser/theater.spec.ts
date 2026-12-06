@@ -4,19 +4,47 @@ import catalog from '../../src/backend/theater-catalog.json' with {type:'json'}
 import { LEGACY_PROGRAMS, type TheaterTicket } from '../../src/shared/theater.ts'
 import { bootInstalledLiangxiang, openPanel } from './helpers.ts'
 
-async function openDesk(page: Page) {
+async function openDesk(page: Page, section: 'film' | 'radio' = 'film') {
   await bootInstalledLiangxiang(page)
   const panel = await openPanel(page)
   await panel.locator('[data-liangxiang-market-entry]').click()
   const market = page.locator('[data-liangxiang-market-dialog]')
-  const entry = market.getByRole('button',{name:/梁友放映台/})
+  const entry = market.locator(`[data-liangxiang-theater-entry=${section}]`)
   const [sound,close] = await Promise.all([panel.getByRole('button',{name:/^声音/}),panel.getByRole('button',{name:'关闭面板'})].map(b=>b.boundingBox()))
   expect(sound!.y).toBeCloseTo(close!.y,0)
   await entry.focus(); await entry.press('Enter')
-  return {desk:page.getByRole('dialog',{name:'梁友放映台'}),entry}
+  return {desk:page.getByRole('dialog',{name:'点映 & 请愿'}),entry}
 }
 const layout = (desk:Locator) => Promise.all([desk,desk.locator('.stage'),desk.locator('.actions'),desk.locator('.foot')].map(el=>el.boundingBox()))
 const clip = fileURLToPath(new URL('../fixtures/theater-cue.webm',import.meta.url))
+
+test('shows the cutoff, keeps original whitespace, and takes additional entries on one reservation',async({page})=>{
+  const entries:{id:string;number:number;nickname:string;message:string;status:'pending'}[]=[]
+  const cutoff=Date.parse('2027-02-01T22:00:00+08:00')
+  const wallet=()=>({catalog,balance:entries.length?0:50_000,prices:{film:20_000,radio:50_000},tickets:[],server_time:cutoff-1,
+    radio:{day:'2027-02-01',editor:false,queue:[],live:null,own:entries.at(-1)??null,used:false,paid:0,held:entries.length?50_000:0,
+      round:{cutoff_at:cutoff,air_at:cutoff+7_200_000,open:true,submissions:entries,...(entries.length?{quote:50_000}:{})}}})
+  await page.route('**/liangxiang/api/theater',route=>route.fulfill({json:wallet()}))
+  await page.route('**/liangxiang/api/theater/radio',async route=>{
+    const {nickname,message,edition}=route.request().postDataJSON()
+    expect(edition).toBe(true)
+    entries.push({id:'original-'+entries.length,number:entries.length+1,nickname,message,status:'pending'})
+    await route.fulfill({json:wallet()})
+  })
+  const {desk}=await openDesk(page,'radio')
+  await expect(desk.getByRole('button',{name:'请愿上梁小号'})).toHaveAttribute('aria-pressed','true')
+  await expect(desk).toContainText('22 点截稿')
+  const name=desk.getByRole('textbox',{name:'广播昵称'}),message=desk.getByRole('textbox',{name:'捎话内容'})
+  await name.fill(' 鱼 ')
+  await message.fill(' e\u0301  来啦 ')
+  await desk.getByRole('button',{name:/炷并送审/}).click()
+  await expect(desk.getByRole('button',{name:'撤回此稿'})).toHaveCount(1)
+  expect(entries[0]!.message).toBe(' e\u0301  来啦 ')
+  await message.fill('再来一份')
+  await desk.getByRole('button',{name:'再投一份原稿'}).click()
+  await expect(desk.getByRole('button',{name:'撤回此稿'})).toHaveCount(2)
+  await expect(desk).toContainText('已预留 5 万 炷')
+})
 
 test('browsing the first and last films fetches no MP4, and an unplayable purchase cannot debit the wallet', async ({page}) => {
   let orders = 0, media = 0
@@ -64,10 +92,10 @@ test('a seventh entry, explicit sixth-film queue, archived ticket and a lost pur
   const cards=desk.locator('.shows button'), queue=desk.getByRole('combobox',{name:'排下一场'})
   await expect(cards).toHaveCount(7)
   const initial=await layout(desk)
-  await desk.getByRole('button',{name:'梁友广播'}).click()
+  await desk.getByRole('button',{name:'请愿上梁小号'}).click()
   await expect(desk.getByRole('region',{name:'梁友捎话'})).toBeVisible()
   expect(await desk.boundingBox()).toEqual(initial[0])
-  await desk.getByRole('button',{name:'节目点播'}).click()
+  await desk.getByRole('button',{name:'节目点映'}).click()
   await queue.selectOption({label:sixth.name})
   expect(films).toHaveLength(0)
   await desk.getByRole('button',{name:'看引子'}).click()
@@ -105,4 +133,50 @@ test('decode failure and browser playback refusal leave the real purchase action
   await desk.getByRole('button',{name:'重试播放或核对回执'}).click()
   await expect(desk.getByRole('status')).toContainText('已备片，请再点播放')
   expect(orders).toBe(0)
+})
+
+test('an open library gains new programs by itself without moving the player or loading any media',async ({page})=>{
+  let available=catalog, media=0
+  await page.route('**/liangxiang/api/theater',r=>r.fulfill({json:{catalog:available,balance:100_001,tickets:[],server_time:Date.now(),prices:{film:20_000,radio:50_001}}}))
+  await page.route('**/liangxiang/api/theater/media?*',r=>{media++;return r.abort()})
+  const {desk}=await openDesk(page)
+  const cards=desk.locator('.shows button')
+  await expect(cards).toHaveCount(6)
+  await expect(cards.first()).toHaveAttribute('aria-pressed','true')
+  const before=await layout(desk)
+  available={revision:catalog.revision+1,programs:[{...catalog.programs[0]!,id:'seventh',name:'第七场'},...catalog.programs]}
+  await expect(cards).toHaveCount(7,{timeout:12_000})
+  expect(await layout(desk)).toEqual(before)
+  await expect(cards.nth(1)).toHaveAttribute('aria-pressed','true')
+  expect(await desk.locator('.shows').evaluate(e=>e.scrollHeight>e.clientHeight)).toBe(true)
+  await cards.last().click();await cards.first().click()
+  await expect(desk.locator('.stage')).toContainText('第七场')
+  expect(media).toBe(0)
+})
+
+test('a receipt expires in the open dialog and renewing it requires an explicit new purchase',async ({page})=>{
+  const first=catalog.programs[0]!, at=Date.now(), ticket={program:first.id,version:first.sha256,paid:20_000,at:at-86_400_000+3000,id:'first-seat',expires_at:at+3000}
+  const tickets=[ticket], orders:string[]=[]
+  const wallet=()=>({catalog,balance:tickets.length===1?100_001:80_001,tickets,prices:{film:20_000,radio:tickets.length===1?50_001:50_000},server_time:Date.now()})
+  await page.route('**/liangxiang/api/theater',r=>{
+    // Start the window when the first page read arrives, independently of DSH startup time.
+    if (!orders.length && ticket.at===at-86_400_000+3000) {ticket.at=Date.now()-86_400_000+2500;ticket.expires_at=ticket.at+86_400_000}
+    return r.fulfill({json:wallet()})
+  })
+  await page.route('**/liangxiang/api/theater/media?*',r=>r.fulfill({contentType:'video/webm',path:clip}))
+  await page.route('**/liangxiang/api/theater/order',r=>{
+    const data=r.request().postDataJSON()
+    expect(data.price).toBe(20_000);orders.push(data.request_id)
+    const now=Date.now();tickets.push({...ticket,id:'renewed-seat',at:now,expires_at:now+86_400_000})
+    return r.fulfill({json:wallet()})
+  })
+  const {desk}=await openDesk(page)
+  await expect(desk.getByRole('button',{name:'凭票重看'})).toBeVisible()
+  const renew=desk.getByRole('button',{name:/重新购票/})
+  await expect(renew).toBeVisible()
+  expect(orders).toHaveLength(0)
+  await renew.click()
+  await expect(desk.getByRole('button',{name:/我的票根 · 2/})).toBeVisible()
+  await desk.getByRole('button',{name:'凭票重看'}).click()
+  expect(orders).toHaveLength(1)
 })

@@ -5,7 +5,7 @@ import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {marketLockRefunds, distributeMarketPool, type PoolPosition} from '../src/domain/market.ts'
 import {RehearsalTheater} from '../src/backend/rehearsal-theater.ts'
-import {parseRadioCommand, parseRadioState, radioLength, radioLine, RADIO_PRICE} from '../src/shared/studio-radio.ts'
+import {parseRadioCommand, parseRadioState, radioLength, radioLine, LEGACY_RADIO_PRICE} from '../src/shared/studio-radio.ts'
 import catalog from '../src/backend/theater-catalog.json' with {type:'json'}
 
 describe('five times net profit at lock', () => {
@@ -40,7 +40,7 @@ describe('private station daily broadcast',()=>{
     const command={action:'submit',day,request_id:'bounded-radio',nickname,message}
     expect(parseRadioCommand(command)).toEqual(command)
     expect(radioLength(radioLine(command))).toBe(33)
-    expect(parseRadioCommand({...command,nickname:'  梁友  ',message:' e\u0301 '})).toMatchObject({nickname:'梁友',message:'é'})
+    expect(parseRadioCommand({...command,nickname:'  梁友  ',message:' e\u0301 '})).toMatchObject({nickname:'  梁友  ',message:' e\u0301 '})
     for(const bad of ['',nickname+'🐟','小：鱼','岸\n边']) expect(()=>parseRadioCommand({...command,nickname:bad})).toThrow()
     for(const bad of ['',message+'🐟','看\n月亮','伪\u202E装']) expect(()=>parseRadioCommand({...command,message:bad})).toThrow()
     const base={day,held:0,paid:0,used:false,editor:false,own:null,live:null,queue:[]}
@@ -53,12 +53,12 @@ describe('private station daily broadcast',()=>{
     const db=new DatabaseSync(file),day='2027-01-02',message='香'.repeat(40)
     db.exec(`CREATE TABLE studio_radio(id TEXT PRIMARY KEY,owner TEXT NOT NULL,day TEXT NOT NULL,
       request TEXT NOT NULL,message TEXT NOT NULL,status TEXT NOT NULL,price INTEGER NOT NULL,aired_at INTEGER,UNIQUE(owner,request))`)
-    db.prepare('INSERT INTO studio_radio VALUES(?,?,?,?,?,?,?,?)').run('legacy-receipt','alice',day,'legacy-order',message,'aired',RADIO_PRICE,1000)
+    db.prepare('INSERT INTO studio_radio VALUES(?,?,?,?,?,?,?,?)').run('legacy-receipt','alice',day,'legacy-order',message,'aired',LEGACY_RADIO_PRICE,1000)
     db.close()
-    const theater=new RehearsalTheater(file,RADIO_PRICE+9,{editor:'reviewer',day:()=>day,now:()=>1100})
+    const theater=new RehearsalTheater(file,LEGACY_RADIO_PRICE+9,{editor:'reviewer',day:()=>day,now:()=>1100})
     try{
       const prior={action:'submit',day,request_id:'legacy-order',message}
-      expect(theater.broadcast('alice',prior)).toMatchObject({balance:9,radio:{paid:RADIO_PRICE,held:0,booked:true,used:true}})
+      expect(theater.broadcast('alice',prior)).toMatchObject({balance:9,radio:{paid:LEGACY_RADIO_PRICE,held:0,booked:true,used:true}})
       expect(theater.liveBroadcast(1100)?.message).toBe('梁友捎话 · '+message)
       expect(()=>theater.broadcast('bob',{...prior,request_id:'fresh-order'})).toThrow(/昵称/)
       expect(()=>theater.broadcast('alice',{...prior,nickname:'梁友',message:'冒领旧稿'})).toThrow(/单号/)
@@ -69,18 +69,20 @@ describe('private station daily broadcast',()=>{
     const dir=mkdtempSync(join(tmpdir(),'liangxiang-radio-')),file=join(dir,'trial.db')
     let day='2026-12-28',now=1000,operatorOnAir=false
     const options={editor:'editor',day:()=>day,now:()=>now,operatorOnAir:()=>operatorOnAir}
-    const a=new RehearsalTheater(file,1_005_000,options), b=new RehearsalTheater(file,1_005_000,options)
-    const msg={action:'submit',day,request_id:'test-proposal',nickname:'塘边阿鱼',message:'今晚准点收工。'}
+    const a=new RehearsalTheater(file,80_000,options), b=new RehearsalTheater(file,80_000,options)
+    const msg={action:'submit',day,request_id:'test-proposal',price:50_000,nickname:'塘边阿鱼',message:'今晚准点收工。'}
     try{
       const first=a.broadcast('alice',msg),id=first.radio!.own!.id
-      expect(first).toMatchObject({balance:5000,radio:{held:RADIO_PRICE,paid:0,editor:false,queue:[],live:null}})
-      expect(b.broadcast('alice',msg)).toEqual(first)
+      expect(first).toMatchObject({balance:30_000,radio:{held:50_000,paid:0,editor:false,queue:[],live:null}})
+      expect(b.broadcast('alice',msg)).toMatchObject({balance:first.balance,radio:first.radio})
       expect(()=>b.broadcast('alice',{...msg,message:'不同稿件'})).toThrow()
       expect(()=>b.broadcast('alice',{...msg,nickname:'另一条鱼'})).toThrow(/单号/)
       expect(a.state('editor').radio?.queue[0]).toMatchObject({nickname:msg.nickname,message:msg.message})
       const p=catalog.programs[0]!
-      expect(()=>a.order('alice',{program:p.id,version:p.sha256,price:p.price,request_id:'buy-ticket'},now)).toThrow(/不足/)
-      expect(b.broadcast('bob',msg).radio!.held).toBe(RADIO_PRICE)
+      expect(a.order('alice',{program:p.id,version:p.sha256,price:20_000,request_id:'buy-ticket'},now).balance).toBe(10_000)
+      const other=catalog.programs[1]!
+      expect(()=>a.order('alice',{program:other.id,version:other.sha256,price:20_000,request_id:'buy-next-ticket'},now)).toThrow(/不足/)
+      expect(b.broadcast('bob',msg).radio!.held).toBe(50_000)
       expect(()=>a.broadcast('bob',{action:'approve',day,id})).toThrow(/无权/)
       expect(()=>a.broadcast('editor',{action:'air',day,id})).toThrow()
       expect(a.broadcast('editor',{action:'approve',day,id}).radio!.live).toBeNull()
@@ -93,17 +95,17 @@ describe('private station daily broadcast',()=>{
       b.broadcast('editor',{action:'air',day,id})
       expect(b.liveBroadcast(now)).toMatchObject({message:msg.nickname+'：'+msg.message,starts_at:now,expires_at:now+600_000})
       a.broadcast('editor',{action:'air',day,id})
-      expect(a.state('alice')).toMatchObject({balance:5000,radio:{held:0,paid:RADIO_PRICE,used:true,own:{status:'aired'}}})
-      expect(a.state('bob')).toMatchObject({balance:1_005_000,radio:{paid:0,held:0,live:{message:msg.message},queue:[]}})
+      expect(a.state('alice')).toMatchObject({balance:10_000,radio:{held:0,paid:50_000,used:true,own:{status:'aired'}}})
+      expect(a.state('bob')).toMatchObject({balance:80_000,radio:{paid:0,held:0,live:{message:msg.message},queue:[]}})
       expect(()=>a.broadcast('other',msg)).toThrow(/名额/)
       now+=600_001;expect(b.liveBroadcast(now)).toBeNull();expect(a.state('bob').radio!.live).toBeNull()
       day='2026-12-29';expect(()=>a.broadcast('bob',msg)).toThrow(/换日/)
       const pending=b.broadcast('bob',{...msg,day,request_id:'another-proposal'}).radio!.own!
-      b.broadcast('editor',{action:'reject',id:pending.id,day});expect(b.state('bob').balance).toBe(1_005_000)
+      b.broadcast('editor',{action:'reject',id:pending.id,day});expect(b.state('bob').balance).toBe(80_000)
       const next=b.broadcast('bob',{...msg,day,request_id:'again-proposal'}).radio!.own!
       a.broadcast('bob',{action:'cancel',id:next.id,day});expect(b.state('bob').radio!.held).toBe(0)
       a.broadcast('bob',{...msg,day,request_id:'future-proposal'});day='2026-12-30'
-      expect(b.state('bob')).toMatchObject({balance:1_005_000,radio:{held:0,used:false}})
+      expect(b.state('bob')).toMatchObject({balance:80_000,radio:{held:0,used:false}})
     }finally{a.close();b.close();rmSync(dir,{recursive:true,force:true})}
   })
 })

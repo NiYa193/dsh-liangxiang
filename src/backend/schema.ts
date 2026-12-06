@@ -1,5 +1,5 @@
 /**
- * SQLite schema (v17) for the Liangxiang backend.
+ * SQLite schema (v18) for the Liangxiang backend.
  *
  * Design notes that matter for the frozen invariants:
  *
@@ -30,7 +30,8 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { VOTE_COUNT_MAX } from '../domain/index.ts'
 
-export const BACKEND_SCHEMA_USER_VERSION = 17
+import { theaterTicketTables } from './theater-schema.ts'
+export const BACKEND_SCHEMA_USER_VERSION = 18
 
 const DDL = `
 CREATE TABLE IF NOT EXISTS daily_liang_case (
@@ -495,6 +496,10 @@ export function migrate(db: DatabaseSync): void {
           WHEN NEW.device_fingerprint IS NOT NULL AND NEW.device_fingerprint<>''
             AND NOT EXISTS(SELECT 1 FROM incense_quota_binding WHERE installation_id=NEW.installation_id)
           BEGIN INSERT OR IGNORE INTO incense_quota_binding VALUES(NEW.installation_id,NEW.device_fingerprint); END;`)
+      }
+      if (current < 18) {
+        db.exec(theaterTicketTables)
+        db.exec('CREATE INDEX IF NOT EXISTS ticket_owner_edition ON ticket(owner,program,version,expires_at)')
       }
       db.exec(`PRAGMA user_version = ${BACKEND_SCHEMA_USER_VERSION}`)
     }

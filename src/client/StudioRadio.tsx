@@ -1,15 +1,14 @@
 import { useEffect, useRef, useState, type ReactElement } from 'react'
 import {
-  RADIO_PRICE, RADIO_NICKNAME_LIMIT, RADIO_TEXT_LIMIT, radioLength, radioLine,
+  LEGACY_RADIO_PRICE, RADIO_NICKNAME_LIMIT, RADIO_TEXT_LIMIT, radioLength, radioLine,
   validRadioMessage, validRadioNickname, type RadioCommand, type RadioState,
 } from '../shared/studio-radio.ts'
 import { parseTheaterWallet, type TheaterWallet } from '../shared/theater.ts'
 import { randomRequestId } from './request-id.ts'
-import { formatMarketIncense } from './market/market-presentation.ts'
+import { studioAmount, studioUrl } from './theater-wallet.ts'
 
-const endpoint = '/liangxiang/api/theater'
 const labels = {pending:'待审核',approved:'已通过，等播出',aired:'已播出',rejected:'已退稿',cancelled:'已撤回',expired:'名额已释放'}
-type Draft = {nickname:string; message:string; request?:{day:string; id:string}}
+type Draft = {nickname:string; message:string; request?:{day:string; id:string;price?:number}}
 
 function readDraft(key: string): Draft {
   try {
@@ -23,13 +22,15 @@ function readDraft(key: string): Draft {
   return {nickname:'', message:''}
 }
 
-export function StudioRadio({wallet,onWallet,scope}:{wallet:TheaterWallet | null;onWallet:(next:TheaterWallet)=>void;scope:string}): ReactElement {
+export function StudioRadio({wallet,onWallet,scope,practice,onOrdering,onRefresh}:{wallet:TheaterWallet | null;onWallet:(next:TheaterWallet)=>void;scope:string;practice:string;onOrdering(v:boolean):void;onRefresh():void}): ReactElement {
   const storageKey = scope ? 'liangxiang.studio.radio.draft.' + scope : ''
   const [draft,setDraft] = useState(() => readDraft(storageKey))
   const [notice,setNotice] = useState(''), [busy,setBusy] = useState(false)
-  const latest = useRef(draft), lock = useRef(false), revision = useRef(0)
+  const latest = useRef(draft), lock = useRef(false)
   const attached = useRef(true)
   const radio = wallet?.radio
+  const round = radio?.round
+  const price = round?.quote ?? wallet?.prices?.radio ?? LEGACY_RADIO_PRICE
   function save(next:Draft):void {
     latest.current = next
     setDraft(next)
@@ -54,12 +55,16 @@ export function StudioRadio({wallet,onWallet,scope}:{wallet:TheaterWallet | null
   async function send(command:RadioCommand):Promise<void> {
     if (lock.current) return
     lock.current = true
-    revision.current++
+    onOrdering(true)
     setBusy(true)
     setNotice('')
     try {
-      const res = await fetch(endpoint+'/radio',{method:'POST',headers:{'content-type':'application/json','x-liangxiang-theater':'radio'},body:JSON.stringify(command)})
+      const res = await fetch(studioUrl('/radio',practice),{method:'POST',headers:{'content-type':'application/json','x-liangxiang-theater':'radio'},body:JSON.stringify(command)})
       const data = await res.json()
+      if (res.status===409 && attached.current) {
+        if (command.action==='submit') save({nickname:latest.current.nickname,message:latest.current.message})
+        setNotice('报价或今日名额已变，请重新确认');onRefresh();return
+      }
       if (!res.ok) throw Error(typeof data.error === 'string' ? data.error : '未收到回执，请刷新后重试。')
       const next = parseTheaterWallet(data)
       if (!attached.current) return
@@ -71,45 +76,32 @@ export function StudioRadio({wallet,onWallet,scope}:{wallet:TheaterWallet | null
       if (attached.current) setNotice(error instanceof Error && !(error instanceof TypeError) ? error.message : '连接中断，重试会核对同一笔。')
     } finally {
       lock.current=false
-      if (attached.current) setBusy(false)
+      if (attached.current) {setBusy(false);onOrdering(false)}
     }
   }
   function submit(r:RadioState):void {
     const current = latest.current
     if (lock.current || !validRadioNickname(current.nickname) || !validRadioMessage(current.message)) return
-    const id = current.request?.day === r.day ? current.request.id : randomRequestId()
-    save({...current,request:{day:r.day,id}})
-    void send({action:'submit',day:r.day,request_id:id,nickname:current.nickname.trim(),message:current.message.trim()})
+    const request = current.request?.day === r.day ? current.request : {day:r.day,id:randomRequestId(),...(wallet?.prices && {price})}
+    save({...current,request})
+    void send({action:'submit',day:r.day,request_id:request.id,nickname:current.nickname,message:current.message,
+      ...(r.round && {edition:true as const}),
+      ...(request.price !== undefined && {price:request.price})})
   }
-  useEffect(() => {
-    const stop = new AbortController()
-    async function refresh():Promise<void> {
-      if (lock.current || document.hidden) return
-      const requested = ++revision.current
-      try {
-        const res = await fetch(endpoint,{signal:stop.signal,cache:'no-store'})
-        if (res.ok) {
-          const data = parseTheaterWallet(await res.json())
-          if (requested === revision.current && !stop.signal.aborted) onWallet(data)
-        }
-      } catch { /* Keep the last verified receipt. */ }
-    }
-    const timer=setInterval(() => void refresh(),8000)
-    document.addEventListener('visibilitychange',refresh)
-    return () => {stop.abort();clearInterval(timer);document.removeEventListener('visibilitychange',refresh)}
-  },[onWallet])
   const reserved = radio?.own?.status === 'pending' || radio?.own?.status === 'approved'
-  const nickname = draft.nickname.trim(), message = draft.message.trim()
+  const nickname = draft.nickname, message = draft.message
   const badName = !!nickname && !validRadioNickname(draft.nickname)
   const badMessage = !!message && !validRadioMessage(draft.message)
-  const status = !radio ? '正在读取今日名额' : radio.used ? '今日已播出，可先写明日草稿' :
+  const status = !radio ? '正在读取今日名额' : round ? (round.open ? '今日征稿中 · 北京时间 22 点截稿' : '今日已截稿，可先写下一轮草稿') : radio.used ? '今日已播出，可先写明日草稿' :
     radio.booked ? '今日已有定稿，可先写下一条' : reserved ? '稿件已送审，可另写下一条' :
-    (wallet?.balance ?? 0) < RADIO_PRICE ? '试演余香不足，可先留草稿' : '今日可投稿'
-  const ready = !!radio && !busy && !reserved && !radio.used && !radio.booked &&
-    (wallet?.balance ?? 0) >= RADIO_PRICE && validRadioNickname(draft.nickname) && validRadioMessage(draft.message)
+    (wallet?.balance ?? 0) < price ? '可用香火不足，可先留草稿' : '今日可投稿'
+  const open = round ? round.open : !reserved && !radio?.used && !radio?.booked
+  const ready = !!radio && !busy && open && (round?.quote!==undefined || (wallet?.balance ?? 0)>=price) &&
+    validRadioNickname(draft.nickname) && validRadioMessage(draft.message)
   return <section className="radio-sheet" aria-label="梁友捎话">
-    <header><h3>梁友捎话</h3><span>主面板 · 梁小号广播</span></header>
-    <p>全社区每天一条。送审预留 {formatMarketIncense(RADIO_PRICE)} 炷，播出时扣香。</p>
+    <header><h3>请愿上梁小号</h3><span>全社区每天一条</span></header>
+    <p>{wallet?.prices && '按存量的 50% 计价，最低 5 万炷。'}{wallet ? '送审预留 '+studioAmount(round ? price : reserved ? radio!.held : price)+' 炷。' : ''}实际播出时扣香。</p>
+    {round && <p>入选后，你的昵称和原文会在次日零点向全社区播出，展示一天。当天多次投稿只预留一次香火。</p>}
     <div className="radio-fields">
       <label className="radio-input"><span>昵称 <small>{radioLength(nickname)}/{RADIO_NICKNAME_LIMIT}</small></span>
         <input aria-label="广播昵称" autoComplete="off" maxLength={128} aria-invalid={badName} value={draft.nickname}
@@ -118,13 +110,18 @@ export function StudioRadio({wallet,onWallet,scope}:{wallet:TheaterWallet | null
         <input aria-label="捎话内容" autoComplete="off" maxLength={512} aria-invalid={badMessage} value={draft.message}
           onChange={event => edit('message',event.target.value)}/></label>
     </div>
-    <p className="radio-preview" aria-label="播出预览"><span>播出预览</span> {radioLine({nickname:nickname || '昵称',message:message || '你的捎话'})}</p>
+    <p className="radio-preview" aria-label="播出预览"><span>播出预览</span> <span className="radio-original">{radioLine({nickname:nickname || '昵称',message:message || '你的捎话'})}</span></p>
+    {wallet?.prices && !reserved && !radio?.used && <p>{wallet.balance>=price ? '送审后可用 '+studioAmount(wallet.balance-price) : '可用还差 '+studioAmount(price-wallet.balance)} 炷</p>}
     <p className="radio-status" role="status">{notice || (badName ? '昵称限 8 个字，请避开冒号。' : badMessage ? '正文限 24 个字，请精简后送审。' : status)}</p>
-    <button className="buy" disabled={!ready} onClick={() => radio && submit(radio)}>{busy ? '正在核对…' : '预留 100 万炷并送审'}</button>
+    <button className="buy" disabled={!ready} onClick={() => radio && submit(radio)}>{busy ? '正在核对…' : round && !round.open ? '本轮已截稿' : round?.quote!==undefined ? '再投一份原稿' : reserved && !round ? '已送审' : wallet ? '预留 '+studioAmount(price)+' 炷并送审' : '读取报价…'}</button>
     {radio && <>
-      <p>已预留 {formatMarketIncense(radio.held)} 炷 · 累计实付 {formatMarketIncense(radio.paid)} 炷</p>
-      {radio.own && <p className="radio-receipt">{labels[radio.own.status]} · {radioLine(radio.own)}{' '}
-        {reserved && <button disabled={busy} onClick={() => void send({action:'cancel',day:radio.day,id:radio.own!.id})}>撤回并解冻</button>}</p>}
+      <p>已预留 {studioAmount(radio.held)} 炷 · 累计实付 {studioAmount(radio.paid)} 炷</p>
+      {round?.previous && <p className="radio-receipt">原试演待审稿 · <span className="radio-original">{radioLine(round.previous)}</span>{' '}
+        <button disabled={busy} onClick={()=>void send({action:'cancel',day:radio.day,id:round.previous!.id})}>撤回旧稿并解冻</button></p>}
+      {round?.submissions.map(item=><p className="radio-receipt" key={item.id}>#{item.number} · {labels[item.status]} · <span className="radio-original">{radioLine(item)}</span>{' '}
+        {(item.status==='pending' || item.status==='approved') && <button disabled={busy} onClick={()=>void send({action:'cancel',day:radio.day,id:item.id})}>撤回此稿</button>}</p>)}
+      {radio.own && (!round || !round.submissions.length) && <p className="radio-receipt">{labels[radio.own.status]} · {radioLine(radio.own)}{' '}
+        {reserved && !round && <button disabled={busy} onClick={() => void send({action:'cancel',day:radio.day,id:radio.own!.id})}>撤回并解冻</button>}</p>}
       {radio.editor && <section aria-label="试演审核席"><h3>试演审核席</h3>
         {!radio.queue.length && <p>暂无待处理的捎话</p>}
         {radio.queue.map(item => <div key={item.id} className="radio-review"><p>{radioLine(item)}</p>

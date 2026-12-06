@@ -114,35 +114,38 @@ test('another participant resizing a position updates both the pool and its open
 test('theater radio keeps a signed next-day draft editable after airing, across reload and while sending',async ({page})=>{
   let used=true, sent=0, release!:()=>void
   const arriving=new Promise<void>(resolve=>{release=resolve})
-  const radio=()=>({day:used?'2027-01-02':'2027-01-03',held:0,paid:1_000_000,used,booked:used,editor:false,own:null,live:null,queue:[]})
-  await page.route('**/liangxiang/api/theater',route=>route.fulfill({json:{balance:99_000_000,tickets:[],radio:radio()}}))
+  let pending:{id:string;nickname:string;message:string;status:'pending'}|null=null
+  const radio=()=>({day:used?'2027-01-02':'2027-01-03',held:pending?50_001:0,paid:1_000_000,used,booked:used,editor:false,own:pending,live:null,queue:[]})
+  const wallet=()=>({balance:pending?50_000:100_001,tickets:[],prices:{film:20_000,radio:50_001},server_time:Date.now(),radio:radio()})
+  await page.route('**/liangxiang/api/theater',route=>route.fulfill({json:wallet()}))
   await page.route('**/liangxiang/api/theater/media?*',route=>route.fulfill({status:503}))
   await page.route('**/liangxiang/api/theater/radio',async route=>{
     const command=route.request().postDataJSON()
-    expect(command).toMatchObject({action:'submit',day:'2027-01-03',nickname:'小鱼🐟',message:'明天池边见'})
+    expect(command).toMatchObject({action:'submit',day:'2027-01-03',price:50_001,nickname:'小鱼🐟',message:'明天池边见'})
     sent++;await arriving
-    await route.fulfill({json:{balance:98_000_000,tickets:[],radio:{...radio(),held:1_000_000,own:{id:'signed-draft',nickname:command.nickname,message:command.message,status:'pending'}}}})
+    pending={id:'signed-draft',nickname:command.nickname,message:command.message,status:'pending'}
+    await route.fulfill({json:wallet()})
   })
   if((page.viewportSize()?.width??1000)<=500) await page.setViewportSize({width:320,height:640})
   await bootInstalledLiangxiang(page)
   async function studio(){
     const market=await openMarket(page)
-    await market.getByRole('button',{name:/梁友放映台/}).click()
-    const desk=page.getByRole('dialog',{name:'梁友放映台'})
-    await desk.getByRole('button',{name:'梁友广播'}).click()
+    await market.locator('[data-liangxiang-theater-entry=film]').click()
+    const desk=page.getByRole('dialog',{name:'点映 & 请愿'})
+    await desk.getByRole('button',{name:'请愿上梁小号'}).click()
     return desk
   }
   let desk=await studio()
   const name=page.getByRole('textbox',{name:'广播昵称'}), text=page.getByRole('textbox',{name:'捎话内容'})
-  const submit=desk.getByRole('button',{name:/预留 100 万炷并送审/})
+  const submit=desk.getByRole('button',{name:'预留 50,001 炷并送审'})
   await expect(desk).toContainText('今日已播出，可先写明日草稿')
   const box=await desk.boundingBox()
   await name.fill('小鱼🐟')
   await text.fill('明天池边见')
   await expect(desk.getByLabel('播出预览')).toContainText('小鱼🐟：明天池边见')
   await expect(submit).toBeDisabled()
-  await desk.getByRole('button',{name:'节目点播'}).click()
-  await desk.getByRole('button',{name:'梁友广播'}).click()
+  await desk.getByRole('button',{name:'节目点映'}).click()
+  await desk.getByRole('button',{name:'请愿上梁小号'}).click()
   await expect(text).toHaveValue('明天池边见')
   expect(await desk.boundingBox()).toEqual(box)
   expect(await desk.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true)
@@ -162,7 +165,7 @@ test('theater radio keeps a signed next-day draft editable after airing, across 
   release()
   await expect(desk).toContainText('待审核 · 小鱼🐟：明天池边见')
   await expect(text).toHaveValue('下一条草稿')
-  await expect(submit).toBeDisabled()
+  await expect(desk.getByRole('button',{name:'已送审'})).toBeDisabled()
 })
 
 async function expectReadableMarketLayout(dialog: Locator): Promise<void> {
@@ -952,7 +955,7 @@ test('receipt and rules remain visible controls and use overlays without shiftin
       await expect(popover).toContainText('收盘比照片高就赢')
       await expect(popover).toContainText('收盘比照片低就赢')
       await expect(popover).toContainText('冻结的香暂时不能上香')
-      await expect(popover).toContainText('输了，这盘的投入就归对面啦')
+      await expect(popover).toContainText('输了，留在池里的香火归对面')
       await expect(popover).toContainText('只有一边参加或本盘取消，原香退回')
     }
     const opened = (await dialog.boundingBox())!

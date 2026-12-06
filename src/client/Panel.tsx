@@ -1134,7 +1134,7 @@ export function Panel(props: PanelProps): ReactElement {
                   minWidth: 0,
                   overflow: scrollingBroadcast ? undefined : 'hidden',
                   textOverflow: scrollingBroadcast ? undefined : 'ellipsis',
-                  whiteSpace: 'nowrap',
+                  whiteSpace: 'pre',
                   animation: scrollingBroadcast
                     ? `liangxiang-broadcast-marquee ${broadcastMarqueeSeconds}s linear 1.2s infinite`
                     : undefined,

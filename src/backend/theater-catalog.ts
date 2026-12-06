@@ -3,8 +3,8 @@ import type { DatabaseSync } from 'node:sqlite'
 import bundled from './theater-catalog.json' with { type: 'json' }
 import { LEGACY_PROGRAMS, parseTheaterCatalog, type TheaterCatalog, type TheaterProgram, type TheaterTicket } from '../shared/theater.ts'
 
-/** Only the isolated box office opens these tables. Retain the exact playable edition for every old ticket. */
-export class RehearsalCatalog {
+/** Retain the exact playable edition for every old ticket across catalog updates. */
+export class TheaterCatalogStore {
   private fileStamp = ''
   private cached: TheaterCatalog | undefined
   constructor(private readonly db: DatabaseSync, private readonly file?: string) {
@@ -49,8 +49,12 @@ export class RehearsalCatalog {
   archives(tickets: TheaterTicket[], active: TheaterCatalog): TheaterProgram[] {
     const lookup = this.db.prepare('SELECT body FROM theater_edition WHERE program=? AND version=?')
     const live = new Map(active.programs.map(p => [p.id,p.sha256]))
+    const seen = new Set<string>()
     return tickets.flatMap(t => {
       if (live.get(t.program) === t.version) return []
+      const key = t.program+'@'+t.version
+      if (seen.has(key)) return []
+      seen.add(key)
       const row = lookup.get(t.program,t.version)
       return row ? [JSON.parse(String(row.body)) as TheaterProgram] : []
     })

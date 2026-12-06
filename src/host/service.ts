@@ -31,7 +31,7 @@ export interface LiangHostService {
   history: (afterVersion?: number) => V1HistoryResponse | Promise<V1HistoryResponse>
   /** Community-only cold market channels; offline authority never imports them. */
   market?: () => Promise<MarketState>
-  theater?: (order?: StudioIntent) => Promise<TheaterWallet>
+  theater?: (order?: StudioIntent, practice?: string) => Promise<TheaterWallet>
   marketPosition?: (intent: MarketPositionRequest) => Promise<MarketPositionResponse>
   marketCandles?: (query?: MarketCandlesQuery) => Promise<MarketCandlesResponse>
   marketHistory?: (query?: MarketHistoryQuery) => Promise<MarketHistoryResponse>
