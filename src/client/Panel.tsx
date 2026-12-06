@@ -100,6 +100,7 @@ import { formatMainIncense } from './main-panel-presentation.ts'
 const versionSuffixAt = PLUGIN_VERSION.search(/[-+]/)
 const versionBase = versionSuffixAt < 0 ? PLUGIN_VERSION : PLUGIN_VERSION.slice(0, versionSuffixAt)
 const versionSuffix = versionSuffixAt < 0 ? '' : PLUGIN_VERSION.slice(versionSuffixAt + 1)
+const marketEntryHint = `${MARKET_TITLE}：查看行情与仓位`
 
 export interface PanelProps {
   /** Optional visual inputs from the private rehearsal wrapper. */
@@ -1259,12 +1260,12 @@ export function Panel(props: PanelProps): ReactElement {
             data-liangxiang-hint-suppressed={utilityOpen ? '' : undefined}
             data-motion={!reducedMotion}
             style={{ gridColumn: 3, gridRow: 1, justifySelf: 'end' }}
-            aria-label={`${MARKET_TITLE}：走势与三次入场`}
+            aria-label={marketEntryHint}
             onPointerEnter={() => onRitualReactivate?.('market')}
             onPointerLeave={() => onRitualLeave?.('market')}
             onClick={event => onOpenMarket('panel', event.currentTarget, event.detail === 0)}>
             <MarketMiniatureIcon /><span>梁股</span>
-            <span data-liangxiang-hint="" aria-hidden="true">{MARKET_TITLE}：走势与三次入场</span>
+            <span data-liangxiang-hint="" aria-hidden="true">{marketEntryHint}</span>
           </button>}
           <div
             data-liangxiang-utility-desk=""

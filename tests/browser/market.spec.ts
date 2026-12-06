@@ -136,7 +136,7 @@ test('theater radio keeps a signed next-day draft editable after airing, across 
     return desk
   }
   let desk=await studio()
-  const name=page.getByRole('textbox',{name:'广播昵称'}), text=page.getByRole('textbox',{name:'捎话内容'})
+  const name=page.getByRole('textbox',{name:'昵称'}), text=page.getByRole('textbox',{name:'广播内容'})
   const submit=desk.getByRole('button',{name:'预留 50,001 炷并送审'})
   await expect(desk).toContainText('今日已播出，可先写明日草稿')
   const box=await desk.boundingBox()

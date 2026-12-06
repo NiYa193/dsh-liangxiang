@@ -64,7 +64,9 @@ async function firstEvent(base: string, identity: string | CommunityKeypair, cap
 
 describe('market HTTP authority and cloud stream', () => {
   it('authenticates paid studio routes, requires current quotes, and debits the same market wallet', async () => {
-    const h=await setup(true,true,'community'), actor=h.enroll('community-media')
+    const practice=new RehearsalTheater(':memory:',100_000)
+    cleanups.push(async()=>{practice.close()})
+    const h=await setup(true,true,'community',[{id:'whale',label:'试演钱包',desk:practice}]), actor=h.enroll('community-media')
     const path='/v1/theater', post=path+'/order'
     const priced={'x-liangxiang-theater-catalog':'1','x-liangxiang-theater-pricing':'1'}
     expect((await fetch(h.base+path)).status).toBe(401)
@@ -74,6 +76,7 @@ describe('market HTTP authority and cloud stream', () => {
     h.store.database.prepare('UPDATE incense_wallet SET available=? WHERE installation_id=?').run(100_001,actor.installationId)
     const state = await (await fetch(h.base+path,{headers:{...headers(actor,'GET',path),...priced}})).json() as TheaterWallet
     expect(state.funding).toBe('community')
+    expect(state.practices).toBeUndefined()
     const film=state.catalog!.programs[0]!
     const body=JSON.stringify({program:film.id,version:film.sha256,price:20_000,request_id:'community-http-sale'})
     const buy=()=>fetch(h.base+post,{method:'POST',headers:{...headers(actor,'POST',post,body),...priced},body})

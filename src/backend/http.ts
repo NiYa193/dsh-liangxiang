@@ -686,8 +686,9 @@ export function createBackendHttpApi(options: BackendHttpOptions): BackendHttpAp
 
     if (options.theater && (path === BACKEND_API_PREFIX + '/theater' || path === BACKEND_API_PREFIX + '/theater/order' || path === BACKEND_API_PREFIX + '/theater/radio')) {
       const practice = url.searchParams.get('practice')
-      const desk = practice === null ? options.theater : options.theaterPractices?.find(p=>p.id===practice)?.desk
-      if (!desk || [...url.searchParams].length !== (practice === null ? 0 : 1)) {writeError(res,400,'invalid_request','试玩钱包不存在。');return}
+      const practiceWallets = options.theater?.community ? undefined : options.theaterPractices
+      const desk = practice === null ? options.theater : practiceWallets?.find(p=>p.id===practice)?.desk
+      if (!desk || [...url.searchParams].length !== (practice === null ? 0 : 1)) {writeError(res,400,'invalid_request','请重新打开点映与请愿。');return}
       try {
         const modern = headerValue(req, THEATER_CATALOG_HEADER) === '1'
         const pricing = headerValue(req, THEATER_PRICING_HEADER) === '1'
@@ -699,7 +700,7 @@ export function createBackendHttpApi(options: BackendHttpOptions): BackendHttpAp
         const wallet = method === 'GET' ? desk.state(installationId,now)
           : path.endsWith('/radio') ? desk.broadcast(installationId,JSON.parse(rawBody),now) : desk.order(installationId, JSON.parse(rawBody) as unknown, now, !modern)
         const result = desk.forClient(wallet, modern, pricing)
-        if (pricing && options.theaterPractices) result.practices = options.theaterPractices.map(({id,label})=>({id,label}))
+        if (pricing && practiceWallets) result.practices = practiceWallets.map(({id,label})=>({id,label}))
         writeJson(res, 200, result)
       } catch (error) { writeError(res, 409, 'invalid_request', error instanceof Error ? error.message : '放映台暂时无法处理。') }
       return

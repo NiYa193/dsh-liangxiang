@@ -160,7 +160,7 @@ function Desk({sound,onClose,scope,practice,setPractice,section,setSection}: Des
     onClick={event => {if (event.target === dialog.current) {const box = dialog.current.getBoundingClientRect()
       if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) onClose()}}}>
     <style>{styles}</style>
-    <header><h2 id="liangxiang-theater-title">点映 &amp; 请愿</h2><span className="balance" title={wallet?.balance.toLocaleString('zh-CN')}><span>{wallet ? wallet.funding === 'community' ? '社区可用' : '试演可用' : '可用香火'}</span> <b>{wallet ? studioAmount(wallet.balance) : '—'} 炷</b></span><DialogCloseButton label="关闭点映与请愿" onClose={onClose}/></header>
+    <header><h2 id="liangxiang-theater-title">点映 &amp; 请愿</h2><span className="balance" title={wallet?.balance.toLocaleString('zh-CN')}><span>{wallet?.practices?.length ? '试演可用' : '可用香火'}</span> <b>{wallet ? studioAmount(wallet.balance) : '—'} 炷</b></span><DialogCloseButton label="关闭点映与请愿" onClose={onClose}/></header>
     <nav className="studio-sections" aria-label="点映与请愿栏目"><button disabled={ordering} aria-pressed={section === 'film'} onClick={() => setSection('film')}>节目点映</button>
       <button disabled={ordering} aria-pressed={section === 'radio'} onClick={() => setSection('radio')}>请愿上梁小号</button>
       {!!wallet?.practices?.length && <select aria-label="试玩钱包" disabled={ordering} value={practice} onChange={e=>setPractice(e.currentTarget.value)}>

@@ -29,8 +29,8 @@ export function validRadioMessage(value: unknown): value is string {
   return validLine(value, RADIO_TEXT_LIMIT)
 }
 export function radioLine(copy: RadioCopy): string {
-  // Keep the presentation of a rehearsal recording made before signatures.
-  return copy.nickname ? copy.nickname + '：' + copy.message : '梁友捎话 · ' + copy.message
+  // Older receipts contain only the original message and have no nickname.
+  return copy.nickname ? copy.nickname + '：' + copy.message : copy.message
 }
 export function parseRadioCommand(value: unknown): RadioCommand {
   const v = value as Record<string,unknown> | null

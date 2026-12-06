@@ -20,7 +20,7 @@ function decode(player: HTMLVideoElement, url: string, signal: AbortSignal): Pro
     const listeners = new AbortController()
     const finish = (ok: boolean) => {
       clearTimeout(timer); listeners.abort()
-      if (ok) resolve(); else reject(Error('样片暂时无法播放'))
+      if (ok) resolve(); else reject(Error('影片暂时无法播放'))
     }
     const timer = setTimeout(() => finish(false), 20_000)
     player.addEventListener('error', () => finish(false), {once:true,signal:listeners.signal})
@@ -72,7 +72,7 @@ export function TheaterPlayer({show,ticket,receipt,receiptExpired,wallet,sound,s
         // A Host predating catalog support accepts only the two original IDs without a version parameter.
         if (wallet && !wallet.catalog) query.delete('version')
         const response = await fetch(studioUrl('/media',practice,query), {signal:stop.signal})
-        if (!response.ok) throw Error('样片暂时无法播放')
+        if (!response.ok) throw Error('影片暂时无法播放')
         const blob = await response.blob()
         stop.signal.throwIfAborted()
         if (url.current) URL.revokeObjectURL(url.current)
@@ -131,7 +131,7 @@ export function TheaterPlayer({show,ticket,receipt,receiptExpired,wallet,sound,s
         else {
           setFailed(action)
           setNotice(sending.current ? '回执待确认，可重试' :
-            e instanceof DOMException && e.name === 'NotAllowedError' ? '已备片，请再点播放' : '样片暂时无法播放')
+            e instanceof DOMException && e.name === 'NotAllowedError' ? '已备片，请再点播放' : '影片暂时无法播放')
         }
       }
     } finally {
@@ -145,7 +145,7 @@ export function TheaterPlayer({show,ticket,receipt,receiptExpired,wallet,sound,s
     <div className="stage">
       {!ready && <div className="film-cover">{portraits.has(show.character) && <img alt="" src={portraits.get(show.character)}/>}<small>{show.character}</small><strong>{show.name}</strong><span>{show.description}</span></div>}
       <video ref={video} style={{visibility:ready && visible ? 'visible' : 'hidden'}} playsInline preload="none" controls={!!ticket && ready}
-        aria-label={show.name} onError={() => { if (url.current && !active.current) {setReady(false);setNotice('样片暂时无法播放')} }}
+        aria-label={show.name} onError={() => { if (url.current && !active.current) {setReady(false);setNotice('影片暂时无法播放')} }}
         onTimeUpdate={() => {
           const p = video.current
           if (intro.current && p && p.currentTime >= 1.5) { p.pause(); intro.current=false; setNotice('引子放完了') }

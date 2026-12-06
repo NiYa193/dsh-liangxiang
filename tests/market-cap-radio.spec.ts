@@ -59,7 +59,7 @@ describe('private station daily broadcast',()=>{
     try{
       const prior={action:'submit',day,request_id:'legacy-order',message}
       expect(theater.broadcast('alice',prior)).toMatchObject({balance:9,radio:{paid:LEGACY_RADIO_PRICE,held:0,booked:true,used:true}})
-      expect(theater.liveBroadcast(1100)?.message).toBe('梁友捎话 · '+message)
+      expect(theater.liveBroadcast(1100)?.message).toBe(message)
       expect(()=>theater.broadcast('bob',{...prior,request_id:'fresh-order'})).toThrow(/昵称/)
       expect(()=>theater.broadcast('alice',{...prior,nickname:'梁友',message:'冒领旧稿'})).toThrow(/单号/)
     }finally{theater.close();rmSync(dir,{recursive:true,force:true})}

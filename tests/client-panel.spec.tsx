@@ -1039,7 +1039,8 @@ describe('梁相案牍', () => {
     let opened = 0
     const tree = renderPanel(onlineState(), '', { utilityOpen: true, reducedMotion: true, onOpenMarket: () => { opened++ } })
     const market = findByAttr(tree, 'data-liangxiang-market-entry')[0]
-    expect(market?.props['aria-label']).toBe('梁股 · 香火市场：走势与三次入场')
+    expect(market?.props['aria-label']).toBe('梁股 · 香火市场：查看行情与仓位')
+    expect(textContent(findByAttr([market!], 'data-liangxiang-hint'))).toBe(market?.props['aria-label'])
     expect(market?.props['data-motion']).toBe(false)
     expect(market && textContent([market])).toContain('梁股')
     expect(findByAttr(tree, 'data-liangxiang-utility-market')).toHaveLength(0)
@@ -1067,7 +1068,7 @@ describe('梁相案牍', () => {
     expect(styleOf(desk).gridRow).toBe(2)
     expect(styleOf(calendar).gridRow).toBe(2)
     expect(styleOf(desk).width).toBe('78px')
-    expect(main.props['aria-label']).toBe('梁股 · 香火市场：走势与三次入场')
+    expect(main.props['aria-label']).toBe('梁股 · 香火市场：查看行情与仓位')
     expect(utility.props['aria-label']).toBe(`${UTILITY_LABEL}：${UTILITY_HINT}`)
     expect(calendar.props['aria-label']).toContain('进入梁祠')
     for (const node of [main, utility, calendar]) expect(node.props.title).toBeUndefined()

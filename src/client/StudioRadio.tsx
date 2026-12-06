@@ -90,6 +90,7 @@ export function StudioRadio({wallet,onWallet,scope,practice,onOrdering,onRefresh
   }
   const reserved = radio?.own?.status === 'pending' || radio?.own?.status === 'approved'
   const nickname = draft.nickname, message = draft.message
+  const preview = nickname.trim() && message.trim() ? radioLine({nickname,message}) : ''
   const badName = !!nickname && !validRadioNickname(draft.nickname)
   const badMessage = !!message && !validRadioMessage(draft.message)
   const status = !radio ? '正在读取今日名额' : round ? (round.open ? '今日征稿中 · 北京时间 22 点截稿' : '今日已截稿，可先写下一轮草稿') : radio.used ? '今日已播出，可先写明日草稿' :
@@ -98,32 +99,32 @@ export function StudioRadio({wallet,onWallet,scope,practice,onOrdering,onRefresh
   const open = round ? round.open : !reserved && !radio?.used && !radio?.booked
   const ready = !!radio && !busy && open && (round?.quote!==undefined || (wallet?.balance ?? 0)>=price) &&
     validRadioNickname(draft.nickname) && validRadioMessage(draft.message)
-  return <section className="radio-sheet" aria-label="梁友捎话">
+  return <section className="radio-sheet" aria-label="梁小号投稿">
     <header><h3>请愿上梁小号</h3><span>全社区每天一条</span></header>
     <p>{wallet?.prices && '按存量的 50% 计价，最低 5 万炷。'}{wallet ? '送审预留 '+studioAmount(round ? price : reserved ? radio!.held : price)+' 炷。' : ''}实际播出时扣香。</p>
     {round && <p>入选后，你的昵称和原文会在次日零点向全社区播出，展示一天。当天多次投稿只预留一次香火。</p>}
     <div className="radio-fields">
       <label className="radio-input"><span>昵称 <small>{radioLength(nickname)}/{RADIO_NICKNAME_LIMIT}</small></span>
-        <input aria-label="广播昵称" autoComplete="off" maxLength={128} aria-invalid={badName} value={draft.nickname}
+        <input aria-label="昵称" autoComplete="off" maxLength={128} aria-invalid={badName} value={draft.nickname}
           onChange={event => edit('nickname',event.target.value)}/></label>
-      <label className="radio-input"><span>捎话内容 <small>{radioLength(message)}/{RADIO_TEXT_LIMIT}</small></span>
-        <input aria-label="捎话内容" autoComplete="off" maxLength={512} aria-invalid={badMessage} value={draft.message}
+      <label className="radio-input"><span>广播内容 <small>{radioLength(message)}/{RADIO_TEXT_LIMIT}</small></span>
+        <input aria-label="广播内容" autoComplete="off" maxLength={512} aria-invalid={badMessage} value={draft.message}
           onChange={event => edit('message',event.target.value)}/></label>
     </div>
-    <p className="radio-preview" aria-label="播出预览"><span>播出预览</span> <span className="radio-original">{radioLine({nickname:nickname || '昵称',message:message || '你的捎话'})}</span></p>
+    <p className="radio-preview" aria-label="播出预览">{preview ? <><span>播出预览</span> <span className="radio-original">{preview}</span></> : <span>请填写昵称和要广播的文字。</span>}</p>
     {wallet?.prices && !reserved && !radio?.used && <p>{wallet.balance>=price ? '送审后可用 '+studioAmount(wallet.balance-price) : '可用还差 '+studioAmount(price-wallet.balance)} 炷</p>}
     <p className="radio-status" role="status">{notice || (badName ? '昵称限 8 个字，请避开冒号。' : badMessage ? '正文限 24 个字，请精简后送审。' : status)}</p>
     <button className="buy" disabled={!ready} onClick={() => radio && submit(radio)}>{busy ? '正在核对…' : round && !round.open ? '本轮已截稿' : round?.quote!==undefined ? '再投一份原稿' : reserved && !round ? '已送审' : wallet ? '预留 '+studioAmount(price)+' 炷并送审' : '读取报价…'}</button>
     {radio && <>
       <p>已预留 {studioAmount(radio.held)} 炷 · 累计实付 {studioAmount(radio.paid)} 炷</p>
-      {round?.previous && <p className="radio-receipt">原试演待审稿 · <span className="radio-original">{radioLine(round.previous)}</span>{' '}
+      {round?.previous && <p className="radio-receipt">此前待审稿 · <span className="radio-original">{radioLine(round.previous)}</span>{' '}
         <button disabled={busy} onClick={()=>void send({action:'cancel',day:radio.day,id:round.previous!.id})}>撤回旧稿并解冻</button></p>}
       {round?.submissions.map(item=><p className="radio-receipt" key={item.id}>#{item.number} · {labels[item.status]} · <span className="radio-original">{radioLine(item)}</span>{' '}
         {(item.status==='pending' || item.status==='approved') && <button disabled={busy} onClick={()=>void send({action:'cancel',day:radio.day,id:item.id})}>撤回此稿</button>}</p>)}
       {radio.own && (!round || !round.submissions.length) && <p className="radio-receipt">{labels[radio.own.status]} · {radioLine(radio.own)}{' '}
         {reserved && !round && <button disabled={busy} onClick={() => void send({action:'cancel',day:radio.day,id:radio.own!.id})}>撤回并解冻</button>}</p>}
-      {radio.editor && <section aria-label="试演审核席"><h3>试演审核席</h3>
-        {!radio.queue.length && <p>暂无待处理的捎话</p>}
+      {wallet?.funding !== 'community' && radio.editor && <section aria-label="试演审核席"><h3>试演审核席</h3>
+        {!radio.queue.length && <p>暂无待审核的稿件</p>}
         {radio.queue.map(item => <div key={item.id} className="radio-review"><p>{radioLine(item)}</p>
           {item.status === 'pending' ? <button disabled={busy} onClick={() => void send({action:'approve',id:item.id,day:radio.day})}>审核通过</button>
             : <button className="buy" disabled={busy} onClick={() => void send({action:'air',id:item.id,day:radio.day})}>播出并扣香</button>}

@@ -21,7 +21,7 @@ const clip = fileURLToPath(new URL('../fixtures/theater-cue.webm',import.meta.ur
 test('shows the cutoff, keeps original whitespace, and takes additional entries on one reservation',async({page})=>{
   const entries:{id:string;number:number;nickname:string;message:string;status:'pending'}[]=[]
   const cutoff=Date.parse('2027-02-01T22:00:00+08:00')
-  const wallet=()=>({catalog,balance:entries.length?0:50_000,prices:{film:20_000,radio:50_000},tickets:[],server_time:cutoff-1,
+  const wallet=()=>({catalog,funding:'community',practices:[{id:'trial',label:'测试钱包'}],balance:entries.length?0:50_000,prices:{film:20_000,radio:50_000},tickets:[],server_time:cutoff-1,
     radio:{day:'2027-02-01',editor:false,queue:[],live:null,own:entries.at(-1)??null,used:false,paid:0,held:entries.length?50_000:0,
       round:{cutoff_at:cutoff,air_at:cutoff+7_200_000,open:true,submissions:entries,...(entries.length?{quote:50_000}:{})}}})
   await page.route('**/liangxiang/api/theater',route=>route.fulfill({json:wallet()}))
@@ -34,9 +34,18 @@ test('shows the cutoff, keeps original whitespace, and takes additional entries 
   const {desk}=await openDesk(page,'radio')
   await expect(desk.getByRole('button',{name:'请愿上梁小号'})).toHaveAttribute('aria-pressed','true')
   await expect(desk).toContainText('22 点截稿')
-  const name=desk.getByRole('textbox',{name:'广播昵称'}),message=desk.getByRole('textbox',{name:'捎话内容'})
+  const name=desk.getByRole('textbox',{name:'昵称'}),message=desk.getByRole('textbox',{name:'广播内容'})
+  await expect(desk.getByRole('combobox',{name:'试玩钱包'})).toHaveCount(0)
+  await expect(desk).toContainText('可用香火')
+  await expect(desk).not.toContainText('试演')
+  await expect(name).toHaveValue('')
+  await expect(message).toHaveValue('')
+  const preview=desk.getByLabel('播出预览')
+  await expect(preview).toHaveText('请填写昵称和要广播的文字。')
   await name.fill(' 鱼 ')
+  await expect(preview).toHaveText('请填写昵称和要广播的文字。')
   await message.fill(' e\u0301  来啦 ')
+  expect(await preview.locator('.radio-original').textContent()).toBe(' 鱼 ： e\u0301  来啦 ')
   await desk.getByRole('button',{name:/炷并送审/}).click()
   await expect(desk.getByRole('button',{name:'撤回此稿'})).toHaveCount(1)
   expect(entries[0]!.message).toBe(' e\u0301  来啦 ')
@@ -59,7 +68,7 @@ test('browsing the first and last films fetches no MP4, and an unplayable purcha
   await cards.last().click();await cards.first().click()
   expect(media).toBe(0)
   await desk.getByRole('button',{name:/确认点这场/}).click()
-  await expect(desk.getByRole('status')).toContainText('样片暂时无法播放')
+  await expect(desk.getByRole('status')).toContainText('影片暂时无法播放')
   await desk.getByRole('button',{name:'重试播放或核对回执'}).click()
   await expect.poll(()=>media).toBe(2)
   expect(orders).toBe(0)
@@ -93,7 +102,7 @@ test('a seventh entry, explicit sixth-film queue, archived ticket and a lost pur
   await expect(cards).toHaveCount(7)
   const initial=await layout(desk)
   await desk.getByRole('button',{name:'请愿上梁小号'}).click()
-  await expect(desk.getByRole('region',{name:'梁友捎话'})).toBeVisible()
+  await expect(desk.getByRole('region',{name:'梁小号投稿'})).toBeVisible()
   expect(await desk.boundingBox()).toEqual(initial[0])
   await desk.getByRole('button',{name:'节目点映'}).click()
   await queue.selectOption({label:sixth.name})
@@ -125,7 +134,7 @@ test('decode failure and browser playback refusal leave the real purchase action
   await page.route('**/liangxiang/api/theater/order',r=>{orders++;return r.fulfill({status:409})})
   const {desk}=await openDesk(page)
   await desk.getByRole('button',{name:/确认点这场/}).click()
-  await expect(desk.getByRole('status')).toContainText('样片暂时无法播放')
+  await expect(desk.getByRole('status')).toContainText('影片暂时无法播放')
   corrupt = false
   await desk.locator('video').evaluate((node:HTMLVideoElement)=>{
     node.play=()=>Promise.reject(new DOMException('Gesture required','NotAllowedError'))

@@ -76,6 +76,6 @@ export function parseTheaterWallet(value: unknown): TheaterWallet {
       !w.practices.every(p => p && validId(p.id) && label(p.label,32)))) ||
     (w.editions !== undefined && (!Array.isArray(w.editions) || !w.editions.every(isProgram)))) throw Error('放映台钱包暂时无法读取。')
   return { balance: w.balance, tickets: w.tickets, ...(w.funding==='community' && {funding:'community' as const}), ...(w.prices && {prices:w.prices,server_time:w.server_time!}),
-    ...(w.practices && {practices:w.practices}), ...(w.catalog === undefined ? {} : {catalog: parseTheaterCatalog(w.catalog)}),
+    ...(w.funding !== 'community' && w.practices && {practices:w.practices}), ...(w.catalog === undefined ? {} : {catalog: parseTheaterCatalog(w.catalog)}),
     ...(w.editions === undefined ? {} : {editions: w.editions}), ...(w.radio === undefined ? {} : {radio: parseRadioState(w.radio)}) }
 }
