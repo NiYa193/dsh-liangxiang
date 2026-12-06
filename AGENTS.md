@@ -28,7 +28,9 @@ Schema-14 candidate wallets already held cumulative assets: preserve them during
 schema-15 migration. Released 1.2 ignores server error prose; only a client patch
 can add a specific on-screen upgrade explanation. Never claim otherwise.
 
-New v3 markets accept positions at 07:00–11:00 / 12:00–16:00 / 17:00–21:00,
+For 2.0.1, newly opened community markets use one 09:00–19:00 daily pool. Set the reference at 19:00 and settle at 22:00 Beijing time, with net profit capped at five times the stake. Existing markets keep their recorded schedule and rule. A 2.0.0 client participates through its evening slot. Studio receipts and airings draw from the same community wallet transaction; rehearsal funds stay separate. See `docs/MARKET_WALLET.md` and `docs/RADIO_REVIEW.md`. The current timed-incense controls and personal flanks are specified in `docs/CURRENT_ARCHITECTURE.md`.
+
+Historically, v3 markets accept positions at 07:00–11:00 / 12:00–16:00 / 17:00–21:00,
 lock at 11:00/16:00/21:00, fix raw-count reference points at 12:00/17:00/22:00
 and share the old case's midnight close. Existing v1/v2 markets retain all
 stored deadlines and their original rule version through restart, settlement

@@ -1,14 +1,14 @@
 # COMPATIBILITY — DSH 兼容性权威证据
 
-源码兼容基线最后核对：2026-11-08。DSH 仍是预稳定 API；所有不稳定触点只在
+锁定基线与当前默认宿主的源码最后核对日期为 2026-12-07（北京时间）。DSH 仍是预稳定 API；所有不稳定触点只在
 `src/compat/dsh/` 内适配，不修改上游源码，不凭版本号宣称永久前向兼容。
 
 ## 当前候选
 
 | 项 | 当前事实 |
 |---|---|
-| 梁相版本 | 2.0.1-alpha.20 |
-| 状态 | 未发布修复候选；沿用2.0.0的DSH基线，公开版仍为2.0.0，本轮不部署正式后端 |
+| 梁相版本 | 2.0.1 |
+| 状态 | 全量候选。公开插件为 2.0.0。实包与当前 DSH 的验收见 [2.0.1 检查记录](RELEASE_201_READINESS.md) |
 | DSH CLI / Web App / UI renderer/layout/slots | 0.2.1-rc.2（同一版本） |
 | DSH tag / commit | dsh-v0.2.1-rc.2 / 687f282e86 |
 | Cordis | 4.0.5 |
@@ -16,7 +16,13 @@
 | 验证运行时 | Node 22.23.1 / pnpm 11.28.5 |
 | 上游源码工具链 | Node ^22.19.0 或 >=24；pnpm 11.28.5 |
 
-### 当前默认宿主的独立短冒烟
+### 2.0.1 在 DSH 0.2.2-rc.5 的实装核验
+
+2026-12-07，npm 的 `latest` 与 `next` 均为 `0.2.2-rc.5`。在 Node 26.7.0 的独立 Web 配置安装与 46306 同一份候选包，逐字节比对 Host 和客户端入口。浏览器实际打开了主面板、日盘、六态点映、请愿与梁祠。Host 用量观察器就绪，浏览器未报错。社区钱包报价来自隔离后台。锁定基线的完整回归另用 Node 22.19.0 运行。
+
+此版本会话日志仍是格式 4，保留最终 `assistant/message` 与 `assistant/attempt`。输入各桶和输出桶的语义延续既有结算逻辑。路由 `deepseek-v4-pro` 计 ×1，`deepseek-flash` 计 ×0.5，未知路由按 ×0.5。此次新版宿主实装覆盖了适配初始化，真实付费模型请求的凝香到账仍属于单独的验证项。[会话类型](https://github.com/deepseek-ai/deepseek-harness/blob/9c2670d3bce5275e0d1610272958121af87787bb/packages/core/session/src/types.ts) · [用量](https://github.com/deepseek-ai/deepseek-harness/blob/9c2670d3bce5275e0d1610272958121af87787bb/packages/llm/token-meter/src/turn-usage.ts) · [模型路由](https://github.com/deepseek-ai/deepseek-harness/blob/9c2670d3bce5275e0d1610272958121af87787bb/packages/llm/llm-deepseek/src/models.ts)
+
+### 2.0.0 在 DSH 0.2.2-rc.1 的历史实装记录
 
 2026-11-08核对，DSH npm `latest`／`next`已为 **0.2.2-rc.1**，源码
 [`66491b05e3f05ad35bcdd4f6cd7ed26041d9e3db`](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.2.2-rc.1)，
