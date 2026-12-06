@@ -105,13 +105,13 @@ export function StudioRadio({wallet,onWallet,scope,practice,onOrdering,onRefresh
     {round && <p>入选后，你的昵称和原文会在次日零点向全社区播出，展示一天。当天多次投稿只预留一次香火。</p>}
     <div className="radio-fields">
       <label className="radio-input"><span>昵称 <small>{radioLength(nickname)}/{RADIO_NICKNAME_LIMIT}</small></span>
-        <input aria-label="昵称" autoComplete="off" maxLength={128} aria-invalid={badName} value={draft.nickname}
+        <input aria-label="昵称" placeholder="你的昵称" autoComplete="off" maxLength={128} aria-invalid={badName} value={draft.nickname}
           onChange={event => edit('nickname',event.target.value)}/></label>
       <label className="radio-input"><span>广播内容 <small>{radioLength(message)}/{RADIO_TEXT_LIMIT}</small></span>
-        <input aria-label="广播内容" autoComplete="off" maxLength={512} aria-invalid={badMessage} value={draft.message}
+        <input aria-label="广播内容" placeholder="梁小号广播内容" autoComplete="off" maxLength={512} aria-invalid={badMessage} value={draft.message}
           onChange={event => edit('message',event.target.value)}/></label>
     </div>
-    <p className="radio-preview" aria-label="播出预览">{preview ? <><span>播出预览</span> <span className="radio-original">{preview}</span></> : <span>请填写昵称和要广播的文字。</span>}</p>
+    {preview && <p className="radio-preview" aria-label="播出预览"><span>播出预览</span> <span className="radio-original">{preview}</span></p>}
     {wallet?.prices && !reserved && !radio?.used && <p>{wallet.balance>=price ? '送审后可用 '+studioAmount(wallet.balance-price) : '可用还差 '+studioAmount(price-wallet.balance)} 炷</p>}
     <p className="radio-status" role="status">{notice || (badName ? '昵称限 8 个字，请避开冒号。' : badMessage ? '正文限 24 个字，请精简后送审。' : status)}</p>
     <button className="buy" disabled={!ready} onClick={() => radio && submit(radio)}>{busy ? '正在核对…' : round && !round.open ? '本轮已截稿' : round?.quote!==undefined ? '再投一份原稿' : reserved && !round ? '已送审' : wallet ? '预留 '+studioAmount(price)+' 炷并送审' : '读取报价…'}</button>

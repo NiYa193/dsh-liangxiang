@@ -43,6 +43,7 @@ const styles = `
 [data-liangxiang-theater] .radio-input>span{display:flex;justify-content:space-between;align-items:baseline;gap:4px}
 [data-liangxiang-theater] .radio-input small,[data-liangxiang-theater] .radio-sheet header>span{color:var(--liangxiang-main-sub);font-variant-numeric:tabular-nums}
 [data-liangxiang-theater] .radio-input input{box-sizing:border-box;width:100%;min-width:0;padding:6px 8px;border:1px solid var(--liangxiang-main-line);border-radius:7px;background:var(--liangxiang-main-paper);color:inherit;font:inherit}
+[data-liangxiang-theater] .radio-input input::placeholder{color:var(--liangxiang-main-sub);opacity:1}
 [data-liangxiang-theater] .radio-input input:focus-visible{outline:2px solid var(--liangxiang-main-blue);outline-offset:1px}
 [data-liangxiang-theater] .radio-preview{padding:5px 8px;border-radius:6px;background:var(--liangxiang-main-soft);overflow-wrap:anywhere}
 [data-liangxiang-theater] .radio-preview span,[data-liangxiang-theater] .radio-status{color:var(--liangxiang-main-sub);font-size:12px}
