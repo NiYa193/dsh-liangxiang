@@ -574,10 +574,11 @@ export function Panel(props: PanelProps): ReactElement {
           : epithetLine
   const showingEpithet = statusLine === epithetLine && epithetLine !== '' && localEpithet !== null
   const showingBroadcast = statusLine === broadcastLine && broadcastLine !== ''
+  const broadcastCharacters = visibleBroadcast?.id.startsWith('studio-') ? [...broadcastLine].length : broadcastLine.length
   const scrollingBroadcast = showingBroadcast
     && !reducedMotion
-    && broadcastLine.length > BROADCAST_MARQUEE_MIN_CHARS
-  const broadcastMarqueeSeconds = Math.max(9, broadcastLine.length * 0.34)
+    && broadcastCharacters > BROADCAST_MARQUEE_MIN_CHARS
+  const broadcastMarqueeSeconds = Math.max(9, broadcastCharacters * 0.34)
 
   const onKeyDown = (event: KeyboardEvent<HTMLElement>): void => {
     if (event.key === 'Escape') {

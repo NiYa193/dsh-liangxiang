@@ -1,28 +1,40 @@
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import type { V1Broadcast } from '../shared/backend-v1.ts'
-import { parseRadioCommand, RADIO_PRICE, type RadioItem, type RadioState } from '../shared/studio-radio.ts'
+import { parseRadioCommand, radioLine, RADIO_PRICE, type RadioItem, type RadioState } from '../shared/studio-radio.ts'
 
 const AIR_TIME_MS = 10 * 60_000
 export interface RadioOptions { editor:string; now():number; day(at:number):string; operatorOnAir?(at:number):boolean }
-type Row = RadioItem & {owner:string; day:string; aired_at:number | null}
-const publicItem = (row: Row | undefined): RadioItem | null => row ? {id:row.id,message:row.message,status:row.status} : null
+type Row = Omit<RadioItem, 'nickname'> & {nickname:string | null; owner:string; day:string; aired_at:number | null}
+function publicItem(row: Row): RadioItem {
+  return {id:row.id, message:row.message, status:row.status, ...(row.nickname ? {nickname:row.nickname} : {})}
+}
 
 /** Uses the box office transaction and private trial balance. An aired row is the single debit receipt. */
 export class RehearsalRadio {
   constructor(private db:DatabaseSync, private options:RadioOptions) {
     db.exec(`CREATE TABLE IF NOT EXISTS studio_radio(id TEXT PRIMARY KEY,owner TEXT NOT NULL,day TEXT NOT NULL,
-      request TEXT NOT NULL,message TEXT NOT NULL,status TEXT NOT NULL,price INTEGER NOT NULL, aired_at INTEGER,
+      request TEXT NOT NULL,nickname TEXT,message TEXT NOT NULL,status TEXT NOT NULL,price INTEGER NOT NULL, aired_at INTEGER,
       UNIQUE(owner,request));
       CREATE UNIQUE INDEX IF NOT EXISTS studio_radio_slot ON studio_radio(day) WHERE status IN ('approved','aired');
       CREATE UNIQUE INDEX IF NOT EXISTS studio_radio_hold ON studio_radio(owner,day) WHERE status IN ('pending','approved');
       CREATE INDEX IF NOT EXISTS studio_radio_owner ON studio_radio(owner,day);
       CREATE INDEX IF NOT EXISTS studio_radio_queue ON studio_radio(day,status);`)
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      if (!db.prepare('PRAGMA table_info(studio_radio)').all().some(column => column.name === 'nickname')) {
+        db.exec('ALTER TABLE studio_radio ADD COLUMN nickname TEXT')
+      }
+      db.exec('COMMIT')
+    } catch (error) {
+      db.exec('ROLLBACK')
+      throw error
+    }
   }
   liveBroadcast(at: number): V1Broadcast | null {
-    const row = this.db.prepare("SELECT id,message,aired_at FROM studio_radio WHERE day=? AND status='aired'").get(this.options.day(at))
+    const row = this.db.prepare("SELECT * FROM studio_radio WHERE day=? AND status='aired'").get(this.options.day(at)) as Row | undefined
     if (!row || typeof row.aired_at !== 'number' || at >= row.aired_at + AIR_TIME_MS) return null
-    return { id: 'studio-' + row.id, message: '梁友捎话 · ' + row.message, level: 'important',
+    return { id: 'studio-' + row.id, message: radioLine(publicItem(row)), level: 'important',
       starts_at: row.aired_at, updated_at: row.aired_at, expires_at: row.aired_at + AIR_TIME_MS }
   }
   state(owner:string): RadioState {
@@ -31,11 +43,11 @@ export class RehearsalRadio {
       COALESCE(SUM(CASE WHEN day=? AND status IN ('approved','pending') THEN price ELSE 0 END),0) held
       FROM studio_radio WHERE owner=?`).get(day,owner) as {paid:number;held:number}
     const own = this.db.prepare('SELECT * FROM studio_radio WHERE owner=? AND day=? ORDER BY rowid DESC LIMIT 1').get(owner,day) as Row | undefined
-    const aired = this.db.prepare("SELECT * FROM studio_radio WHERE day=? AND status='aired'").get(day) as Row | undefined
+    const slot = this.db.prepare("SELECT * FROM studio_radio WHERE day=? AND status IN ('approved','aired')").get(day) as Row | undefined
     const editor = owner === this.options.editor
     const list = editor ? this.db.prepare("SELECT * FROM studio_radio WHERE day=? AND status IN ('pending','approved') ORDER BY rowid LIMIT 30").all(day) as unknown as Row[] : []
-    return {day,...money,editor,used:!!aired,own:publicItem(own),queue:list.map(r => publicItem(r)!),
-      live:aired?.aired_at != null && now < aired.aired_at + AIR_TIME_MS ? publicItem(aired) : null}
+    return {day,...money,editor,used:slot?.status === 'aired',booked:!!slot,own:own ? publicItem(own) : null,queue:list.map(publicItem),
+      live:slot?.status === 'aired' && slot.aired_at != null && now < slot.aired_at + AIR_TIME_MS ? publicItem(slot) : null}
   }
   apply(owner:string, input:unknown, available:number): void {
     const command = parseRadioCommand(input)
@@ -43,18 +55,19 @@ export class RehearsalRadio {
     if (command.day !== day) throw Error('已换日，请重新确认。')
     this.db.prepare("UPDATE studio_radio SET status='expired' WHERE day<? AND status IN ('pending','approved')").run(day)
     if (command.action === 'submit') {
-      const prior = this.db.prepare('SELECT day,message FROM studio_radio WHERE owner=? AND request=?').get(owner,command.request_id)
+      const prior = this.db.prepare('SELECT day,nickname,message FROM studio_radio WHERE owner=? AND request=?').get(owner,command.request_id)
       if (prior) {
-        if (prior.day !== day || prior.message !== command.message) throw Error('投稿单号已用于另一条捎话。')
+        if (prior.day !== day || prior.message !== command.message || prior.nickname !== (command.nickname ?? null)) throw Error('投稿单号已用于另一条捎话。')
         return
       }
+      if (!command.nickname) throw Error('请填写广播昵称后再投稿。')
       if (this.db.prepare("SELECT 1 FROM studio_radio WHERE day=? AND status IN ('approved','aired')").get(day)) throw Error('今天的播出名额已定。')
       if (this.db.prepare("SELECT 1 FROM studio_radio WHERE owner=? AND day=? AND status='pending'").get(owner,day)) throw Error('已有一条待审捎话。')
       const queue = this.db.prepare("SELECT COUNT(*) n FROM studio_radio WHERE day=? AND status='pending'").get(day)!
       if (Number(queue.n) >= 30) throw Error('今天待审已满，请下次再来。')
       if (available < RADIO_PRICE) throw Error('试演钱包可用香火不足 100 万炷。')
-      this.db.prepare("INSERT INTO studio_radio(id,owner,day,request,message,status,price) VALUES(?,?,?,?,?,'pending',?)")
-        .run(randomUUID(),owner,day,command.request_id,command.message,RADIO_PRICE)
+      this.db.prepare("INSERT INTO studio_radio(id,owner,day,request,nickname,message,status,price) VALUES(?,?,?,?,?,?,'pending',?)")
+        .run(randomUUID(),owner,day,command.request_id,command.nickname,command.message,RADIO_PRICE)
       return
     }
     const row = this.db.prepare('SELECT * FROM studio_radio WHERE id=? AND day=?').get(command.id,day) as Row | undefined

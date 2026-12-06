@@ -37,15 +37,22 @@ const styles = `
 [data-liangxiang-theater] .radio-sheet{position:absolute;inset:0;overflow:auto;padding:10px 2px}
 [data-liangxiang-theater] .radio-sheet h3{margin:3px 0;font-size:14px}
 [data-liangxiang-theater] .radio-sheet label{font-size:12px}
-[data-liangxiang-theater] .radio-input{display:grid;gap:4px;margin:10px 0}
-[data-liangxiang-theater] .radio-input textarea{resize:none;background:var(--liangxiang-main-paper);color:inherit;border:1px solid var(--liangxiang-main-line);border-radius:8px;padding:6px;font:inherit}
+[data-liangxiang-theater] .radio-fields{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.8fr);gap:9px;margin:10px 0}
+[data-liangxiang-theater] .radio-input{display:grid;gap:4px;min-width:0}
+[data-liangxiang-theater] .radio-input>span{display:flex;justify-content:space-between;align-items:baseline;gap:4px}
+[data-liangxiang-theater] .radio-input small,[data-liangxiang-theater] .radio-sheet header>span{color:var(--liangxiang-main-sub);font-variant-numeric:tabular-nums}
+[data-liangxiang-theater] .radio-input input{box-sizing:border-box;width:100%;min-width:0;padding:6px 8px;border:1px solid var(--liangxiang-main-line);border-radius:7px;background:var(--liangxiang-main-paper);color:inherit;font:inherit}
+[data-liangxiang-theater] .radio-input input:focus-visible{outline:2px solid var(--liangxiang-main-blue);outline-offset:1px}
+[data-liangxiang-theater] .radio-preview{padding:5px 8px;border-radius:6px;background:var(--liangxiang-main-soft);overflow-wrap:anywhere}
+[data-liangxiang-theater] .radio-preview span,[data-liangxiang-theater] .radio-status{color:var(--liangxiang-main-sub);font-size:12px}
+[data-liangxiang-theater] .radio-receipt,[data-liangxiang-theater] .radio-review{overflow-wrap:anywhere}
 [data-liangxiang-theater] .radio-review{border-top:1px solid var(--liangxiang-main-line);padding:4px 0}
 [data-liangxiang-theater] .radio-sheet button+button{margin-inline-start:6px}
 @media(max-width:400px){[data-liangxiang-theater] header h2{font-size:16px}[data-liangxiang-theater] .balance{display:grid;font-size:12px;line-height:16px}[data-liangxiang-theater] .foot{height:32px}[data-liangxiang-theater] .actions{gap:4px}}
 
 `
 
-export function TheaterDialog({ sound, onClose }: { sound: SoundLevel; onClose(): void }): ReactElement {
+export function TheaterDialog({ sound, onClose, scope }: { sound: SoundLevel; onClose(): void; scope:string }): ReactElement {
   const dialog = useRef<HTMLDialogElement>(null), video = useRef<HTMLVideoElement>(null)
   const [section,setSection] = useState<'film'|'radio'>('film')
   const [selected, select] = useState<ProgramId>('bell'), [queue, setQueue] = useState<ProgramId | null>(null)
@@ -148,7 +155,7 @@ export function TheaterDialog({ sound, onClose }: { sound: SoundLevel; onClose()
         ? <button onClick={() => retry(n => n+1)}>重新载入</button>
         : <small role="status" aria-live="polite">{message}</small>}
     </footer></div>
-      {section==='radio' && <StudioRadio wallet={wallet} onWallet={setWallet}/>}
+      {section==='radio' && <StudioRadio wallet={wallet} scope={scope} onWallet={setWallet}/>}
     </div>
   </dialog>
 }

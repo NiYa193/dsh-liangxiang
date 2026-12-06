@@ -304,7 +304,7 @@ export function MarketDialog({ sound = 0, reducedMotion, online, onClose, restor
         </footer>
       </>}
     </div>
-    {studioOpen && <TheaterDialog sound={sound} onClose={() => {setStudioOpen(false);requestAnimationFrame(() => studioEntry.current?.focus({preventScroll:true}))}}/>}
+    {studioOpen && <TheaterDialog key={view.scope} scope={view.scope} sound={sound} onClose={() => {setStudioOpen(false);requestAnimationFrame(() => studioEntry.current?.focus({preventScroll:true}))}}/>}
   </div>
 }
 
