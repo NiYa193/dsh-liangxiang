@@ -17,6 +17,7 @@
  * from one published backend snapshot, and a vote only moves the personal
  * balance until the next snapshot arrives.
  */
+import type { TheaterOrder, TheaterWallet } from '../shared/theater.ts'
 import type { UsageObservationOrigin } from '../compat/dsh/usage-observer.ts'
 import { createHash } from 'node:crypto'
 import { DEFAULT_TOKEN_PER_INCENSE, type DailyLiangCase, type LiangHistoryArchive, type VoteResult } from '../domain/index.ts'
@@ -622,6 +623,11 @@ export class BackendLiangService implements LiangHostService {
     }).finally(() => { if (this.marketInFlight === run) this.marketInFlight = null })
     this.marketInFlight = run
     return run
+  }
+
+  async theater(order?: TheaterOrder): Promise<TheaterWallet> {
+    if (!this.client.theater) throw new BackendClientError('试演钱包未开放。', 404, 'theater_unavailable')
+    return this.client.theater(this.requireIdentity(), order)
   }
 
   async marketPosition(intent: MarketPositionRequest): Promise<MarketPositionResponse> {

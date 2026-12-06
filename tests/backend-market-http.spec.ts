@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ServerResponse } from 'node:http'
+import { RehearsalTheater } from '../src/backend/rehearsal-theater.ts'
+import { THEATER_PROGRAMS, type TheaterWallet } from '../src/shared/theater.ts'
 import { createBackendHttpApi } from '../src/backend/http.ts'
 import { generateCommunityKeypair, signRequest, type CommunityKeypair } from '../src/host/community-keys.ts'
 import { DEVICE_HEADER, INSTALLATION_HEADER, PUBLIC_KEY_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER, WALLET_CAPABILITY_HEADER, WALLET_CAPABILITY_VERSION } from '../src/shared/backend-v1.ts'
@@ -9,9 +11,9 @@ import { createBackendFixture } from './helpers/backend.ts'
 const cleanups: Array<() => Promise<void>> = []
 afterEach(async () => { for (const close of cleanups.splice(0).reverse()) await close(); vi.useRealTimers(); vi.restoreAllMocks() })
 const START = Date.UTC(2026, 7, 16, 1)
-async function setup(signed = false, singlePool = false) {
+async function setup(signed = false, singlePool = false, theater?: RehearsalTheater) {
   const fixture = createBackendFixture({}, START, singlePool)
-  const api = createBackendHttpApi({ service: fixture.service, store: fixture.store,
+  const api = createBackendHttpApi({ service: fixture.service, store: fixture.store, ...(theater ? {theater} : {}),
     voteRateLimitPerMinute: 0, allowUnsigned: !signed, log: () => undefined })
   await new Promise<void>(resolve => api.server.listen(0, '127.0.0.1', resolve))
   const address = api.server.address()
@@ -59,6 +61,36 @@ async function firstEvent(base: string, identity: string | CommunityKeypair, cap
 }
 
 describe('market HTTP authority and cloud stream', () => {
+  it('keeps large trial purchases private and exact under simultaneous signed retries', async () => {
+    const theater = new RehearsalTheater(':memory:')
+    try {
+      const h = await setup(true, true, theater)
+      const actors = [h.enroll('theater-high-a',100),h.enroll('theater-high-b',100)]
+      const balances = actors.map(a => h.service.marketState(a.installationId).wallet)
+      const path = '/v1/theater/order'
+      const responses = await Promise.all(Array.from({length:64},(_,index) => {
+        const program = THEATER_PROGRAMS[index%2]!
+        const actor = actors[Math.floor(index/2)%2]!
+        const body = JSON.stringify({program:program.id,version:program.sha256,price:program.price,
+          request_id:'order-' + program.id + '-' + Math.floor(index/8)%2})
+        return fetch(h.base + path,{method:'POST',headers:headers(actor,'POST',path,body),body})
+      }))
+      expect(responses.every(res => res.status === 200)).toBe(true)
+      const tickets = new Set<string>()
+      for (const [i,actor] of actors.entries()) {
+        const res = await fetch(h.base+'/v1/theater',{headers:headers(actor,'GET','/v1/theater')})
+        const wallet = await res.json() as TheaterWallet
+        expect(wallet.balance).toBe(99_980_000)
+        expect(wallet.tickets).toHaveLength(2)
+        for (const t of wallet.tickets) tickets.add(t.id)
+        expect(h.service.marketState(actor.installationId).wallet).toEqual(balances[i])
+      }
+      expect(tickets.size).toBe(4)
+      const ordinary = await setup(true)
+      expect((await fetch(ordinary.base+'/v1/theater')).status).toBe(404)
+    } finally {theater.close()}
+  })
+
   it('negotiates the daily pool separately for simultaneous signed modern and legacy event subscribers', async () => {
     const h = await setup(true, true)
     const user = h.enroll('pool-protocol-owner', 100)

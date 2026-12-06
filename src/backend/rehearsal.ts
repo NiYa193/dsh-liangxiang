@@ -1,4 +1,5 @@
 /** Private rehearsal executable. Never imported by the ordinary backend or plugin. */
+import { RehearsalTheater } from './rehearsal-theater.ts'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { resolveBackendConfig, DEFAULT_BACKEND_LISTEN_BACKLOG } from './config.ts'
@@ -17,11 +18,12 @@ export function startRehearsal(env: Record<string, string | undefined> = process
   let service: LiangxiangBackendService
   try { service = new LiangxiangBackendService({ store, config, clock, singlePoolRehearsal: env.LIANGXIANG_REHEARSAL_SINGLE_POOL === '1' }); service.ensureActiveCase() }
   catch (error) { store.close(); throw error }
+  const theater = new RehearsalTheater(paths.databasePath + '.theater')
   let api: ReturnType<typeof createBackendHttpApi>
-  try { api = createBackendHttpApi({ service, store, allowUnsigned: false,
+  try { api = createBackendHttpApi({ service, store, theater, allowUnsigned: false,
     voteRateLimitPerMinute: config.voteRateLimitPerMinute, voteRateLimitMaxKeys: config.voteRateLimitMaxKeys, voteClock: clock,
     admissionClaimRateLimitPerMinute: config.admissionClaimRateLimitPerMinute }) }
-  catch (error) { store.close(); throw error }
+  catch (error) { theater.close(); store.close(); throw error }
   // Business deadlines and vote refill share the persisted vote clock. HTTP
   // signatures, market admission and socket lifetimes retain real wall time.
   // No clock-control HTTP route exists.
@@ -35,7 +37,7 @@ export function startRehearsal(env: Record<string, string | undefined> = process
   const close = (): Promise<void> => {
     closing ??= new Promise(resolveClose => {
       clearInterval(timer); api.reset()
-      api.server.close(() => { store.close(); resolveClose() })
+      api.server.close(() => { theater.close(); store.close(); resolveClose() })
       api.server.closeAllConnections()
     })
     return closing

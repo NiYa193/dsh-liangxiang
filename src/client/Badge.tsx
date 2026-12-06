@@ -48,6 +48,7 @@ import { LIANGZI_ART } from './liangzi-art.ts'
 import { preloadLiangziArt } from './liangzi-art-cache.ts'
 import { LiangAvatar } from './LiangAvatar.tsx'
 import { LiangciModal } from './LiangciModal.tsx'
+import { TheaterDialog } from './TheaterDialog.tsx'
 import { MarketDialog } from './market/MarketDialog.tsx'
 import { createLiveLiangxiangStore, LiveTransportError } from './live-store.ts'
 import { Panel } from './Panel.tsx'
@@ -340,6 +341,13 @@ export function LiangxiangBadge(): ReactElement {
       if (keyboard) target?.focus({ preventScroll: true })
       else target?.blur()
     })
+  }, [quietRitualReturn])
+  const [theaterOpen, setTheaterOpen] = useState(false)
+  const closeTheater = useCallback(() => {
+    setTheaterOpen(false)
+    const keyboard = modalOpenedByKeyboard.current
+    quietRitualReturn(keyboard)
+    if (keyboard) requestAnimationFrame(() => anchorRef.current?.querySelector<HTMLButtonElement>('[data-liangxiang-utility-trigger]')?.focus({preventScroll:true}))
   }, [quietRitualReturn])
   const [marketOpen, setMarketOpen] = useState(false)
   const marketReturnTarget = useRef<HTMLButtonElement | null>(null)
@@ -1167,6 +1175,7 @@ export function LiangxiangBadge(): ReactElement {
           onModeConfirm={onModeConfirm}
           onModeCancel={onModeCancel}
           onShowVersion={onShowVersion}
+          onOpenTheater={keyboard => { closeUtility(); modalOpenedByKeyboard.current = keyboard; setTheaterOpen(true) }}
           onOpenMarket={(origin, trigger, keyboard) => {
             modalOpenedByKeyboard.current = keyboard
             marketReturnTarget.current = origin === 'panel' ? trigger
@@ -1192,6 +1201,7 @@ export function LiangxiangBadge(): ReactElement {
             : {})}
         />
       )}
+      {theaterOpen && <TheaterDialog sound={soundLevel} onClose={closeTheater} />}
       {liangciOpen && (
         <LiangciModal
           businessDate={state.businessDate}

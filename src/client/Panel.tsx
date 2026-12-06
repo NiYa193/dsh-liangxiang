@@ -13,7 +13,7 @@ import { liangziPolicyForVersion, LIANGZI_POLICY_VERSION } from '../domain/index
  * No personal-growth section, no ranking, no third option.
  * Presentational only (no hooks); the container wires state and callbacks.
  */
-import type { CSSProperties, KeyboardEvent, PointerEvent, ReactElement, RefObject } from 'react'
+import type { CSSProperties, KeyboardEvent, PointerEvent, ReactElement, ReactNode, RefObject } from 'react'
 import { DialogCloseButton } from './DialogCloseButton.tsx'
 import { LIANG_POSITION_DECIMALS, VOTE_COUNT_MAX, formatIncenseShare, formatRatioPercents, type LocalEpithet, type LocalIncenseStats, type VoteType } from '../domain/index.ts'
 import {
@@ -102,6 +102,10 @@ const versionBase = versionSuffixAt < 0 ? PLUGIN_VERSION : PLUGIN_VERSION.slice(
 const versionSuffix = versionSuffixAt < 0 ? '' : PLUGIN_VERSION.slice(versionSuffixAt + 1)
 
 export interface PanelProps {
+  onOpenTheater?: (keyboard: boolean) => void
+  /** Optional visual inputs from the private rehearsal wrapper. */
+  pondPreview?: { water: number | null; sequence: number; amount: number }
+  previewControls?: ReactNode
   state: LiangxiangViewState
   reducedMotion: boolean
   /** Smoothed + rate-extrapolated fill for the 油门 animation (optional). */
@@ -618,6 +622,7 @@ export function Panel(props: PanelProps): ReactElement {
     >
       <style>{PANEL_CSS}</style>
 
+      {props.previewControls}
       {welcomeVisible && (
         <div
           role="dialog"
@@ -841,10 +846,10 @@ export function Panel(props: PanelProps): ReactElement {
                           梁位 83.021952% → 梁祖
       */}
       <div data-liangxiang-region="core" style={coreStyle}>
-        <MainPanelPond remainingIncense={personal.remainingIncense} reducedMotion={reducedMotion}
+        <MainPanelPond remainingIncense={props.pondPreview?.water ?? personal.remainingIncense} reducedMotion={reducedMotion}
           streamingActive={streamingActive}
-          condensedIncense={incenseCaption?.view === 'gain' ? incenseCaption.gain : 0}
-          settlementSequence={incenseCaption?.sequence ?? 0}
+          condensedIncense={props.pondPreview?.amount || (incenseCaption?.view === 'gain' ? incenseCaption.gain : 0)}
+          settlementSequence={props.pondPreview?.amount ? props.pondPreview.sequence : incenseCaption?.sequence ?? 0}
           active={!utilityOpen && !welcomeVisible && !releaseNotesVisible}
           {...(pondRef === undefined ? {} : { pondRef })} />
         <div data-liangxiang-core-anchor="" style={coreAnchorStyle}>
@@ -1319,6 +1324,7 @@ export function Panel(props: PanelProps): ReactElement {
               >
                 <div data-liangxiang-utility-header="" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', height: '20px', marginBottom: '6px' }}>
                   <strong style={{ fontSize: '12px', letterSpacing: '1px', color: color.textPrimary }}>{UTILITY_LABEL}</strong>
+                  {props.onOpenTheater && <button type="button" style={{marginInlineStart:'auto',marginInlineEnd:8,padding:'1px 6px',border:0,background:'transparent',color:mainColor.deep,font:'inherit',cursor:'pointer'}} onClick={event => props.onOpenTheater?.(event.detail === 0)}>▷ 点戏</button>}
                   <DialogCloseButton compact label="关闭案牍" data-liangxiang-utility-close="" onClose={() => onUtilityClose(true)} />
                 </div>
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px' }}>

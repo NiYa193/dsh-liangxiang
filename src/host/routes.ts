@@ -1,3 +1,5 @@
+import { parseTheaterOrder, THEATER_PROGRAMS } from '../shared/theater.ts'
+import { theaterMedia } from './theater-media.ts'
 import { apiErrorDetail } from '../shared/api-error.ts'
 import { ModeUnavailableError } from './mode-error.ts'
 import { OversizedBodyError, readBoundedBody } from '../shared/node-http-body.ts'
@@ -310,6 +312,9 @@ export function createLiangxiangApi(
       '/liangxiang/api/vote-activity': 'POST',
       '/liangxiang/api/local/cycle-case': 'POST',
       '/liangxiang/api/dev/credit': 'POST',
+      '/liangxiang/api/theater': 'GET',
+      '/liangxiang/api/theater/order': 'POST',
+      '/liangxiang/api/theater/media': 'GET',
       '/liangxiang/api/market': 'GET',
       '/liangxiang/api/market/events': 'GET',
       '/liangxiang/api/market/position': 'POST',
@@ -328,6 +333,34 @@ export function createLiangxiangApi(
     }
     if (req.method !== expected) {
       writeJson(res, 405, { error: `method ${String(req.method)} not allowed` })
+      return
+    }
+    if (pathname === '/liangxiang/api/theater/media') {
+      const program = THEATER_PROGRAMS.find(p => p.id === url.searchParams.get('id'))
+      if (!program || [...url.searchParams].length !== 1) { writeJson(res, 400, {error:'无此节目。'}); return }
+      try {
+        const media = await theaterMedia(program)
+        res.writeHead(200, { 'content-type':'video/mp4', 'content-length':media.byteLength, 'cache-control':'private, no-cache', 'x-content-type-options':'nosniff' })
+        res.end(media)
+      } catch { writeJson(res, 503, {error:'节目暂时无法下载，请重试。'}) }
+      return
+    }
+    if (pathname === '/liangxiang/api/theater' || pathname === '/liangxiang/api/theater/order') {
+      if (!service.theater || options.isAuthorityModeChanging?.()) { writeJson(res, 503, {error:'试演钱包尚未就绪。'}); return }
+      if (url.search) { writeJson(res, 400, {error:'无效的点戏单。'}); return }
+      if (req.method === 'POST' && (!req.headers['content-type']?.startsWith('application/json') || req.headers['x-liangxiang-theater'] !== 'order')) {
+        writeJson(res, 415, {error:'需要从点戏台确认购票。'}); return
+      }
+      const owner = service.marketCacheScope?.()
+      try {
+        const order = req.method === 'POST' ? parseTheaterOrder(JSON.parse(await readBoundedBody(req, MAX_VOTE_BODY_BYTES))) : undefined
+        const wallet = await service.theater(order)
+        if (owner !== service.marketCacheScope?.()) { writeJson(res, 409, {error:'身份已切换，请重新打开点戏台。'}); return }
+        writeJson(res, 200, wallet)
+      } catch (error) {
+        writeJson(res, error instanceof BackendClientError ? error.status ?? 502 : error instanceof OversizedBodyError ? 413 : 400,
+          {error:error instanceof Error ? error.message : '试演钱包暂时无法读取。'})
+      }
       return
     }
     if (pathname === '/liangxiang/api/market/art.webp') {

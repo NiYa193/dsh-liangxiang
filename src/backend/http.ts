@@ -61,6 +61,7 @@ import type { BackendStore } from './store.ts'
 const MAX_BODY_BYTES = 4096
 const EXPECTED_EVENT_SAMPLE_MS = 60_000
 export interface BackendHttpOptions {
+  theater?: Pick<import('./rehearsal-theater.ts').RehearsalTheater, 'state' | 'order'>
   service: LiangxiangBackendService
   store: BackendStore
   /** Per-installation vote requests per minute; 0 disables the limit. */
@@ -444,6 +445,10 @@ export function createBackendHttpApi(options: BackendHttpOptions): BackendHttpAp
       [`${BACKEND_API_PREFIX}/market/history`]: 'GET',
       [`${BACKEND_API_PREFIX}/events`]: 'GET',
     }
+    if (options.theater) {
+      routes[BACKEND_API_PREFIX + '/theater'] = 'GET'
+      routes[BACKEND_API_PREFIX + '/theater/order'] = 'POST'
+    }
     const expected = routes[path]
     if (expected === undefined) {
       writeError(res, 404, 'unknown_route', `unknown route ${path}`)
@@ -676,6 +681,14 @@ export function createBackendHttpApi(options: BackendHttpOptions): BackendHttpAp
       return
     }
 
+    if (options.theater && (path === BACKEND_API_PREFIX + '/theater' || path === BACKEND_API_PREFIX + '/theater/order')) {
+      if (url.search) { writeError(res, 400, 'invalid_request', '点戏不接受查询参数。'); return }
+      try {
+        const wallet = method === 'GET' ? options.theater.state(installationId) : options.theater.order(installationId, JSON.parse(rawBody) as unknown, options.voteClock?.now() ?? Date.now())
+        writeJson(res, 200, wallet)
+      } catch (error) { writeError(res, 409, 'invalid_request', error instanceof Error ? error.message : '点戏失败。') }
+      return
+    }
     if ((path === `${BACKEND_API_PREFIX}/events` || path.startsWith(`${BACKEND_API_PREFIX}/market/`)
       || path === `${BACKEND_API_PREFIX}/market`)
       && headerValue(req, WALLET_CAPABILITY_HEADER) !== WALLET_CAPABILITY_VERSION) {
