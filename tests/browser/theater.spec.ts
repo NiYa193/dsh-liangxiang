@@ -88,8 +88,16 @@ test('browsing the first and last films fetches no MP4, and an unplayable purcha
   const cards = desk.locator('.shows button')
   await expect(cards).toHaveCount(6)
   expect(await cards.evaluateAll(nodes=>new Set(nodes.map(n=>n.getBoundingClientRect().x)).size)).toBe(page.viewportSize()!.width<410?1:2)
-  await cards.last().click();await cards.first().click()
+  const stageTitle = desk.locator('.film-cover strong')
+  await expect(desk.locator('.actions').getByRole('combobox')).toHaveCount(0)
+  await expect(desk.locator('.actions').getByRole('button')).toHaveCount(2)
+  await cards.last().click()
+  await expect(stageTitle).toHaveText(catalog.programs.at(-1)!.name)
+  await cards.first().focus()
+  await cards.first().press('Enter')
+  await expect(stageTitle).toHaveText(catalog.programs[0]!.name)
   expect(media).toBe(0)
+  expect(orders).toBe(0)
   await desk.getByRole('button',{name:/确认点这场/}).click()
   await expect(desk.getByRole('status')).toContainText('影片暂时无法播放')
   await desk.getByRole('button',{name:'重试播放或核对回执'}).click()
@@ -100,7 +108,7 @@ test('browsing the first and last films fetches no MP4, and an unplayable purcha
   await expect(desk).toBeHidden();await expect(entry).toBeFocused()
 })
 
-test('a seventh entry, explicit sixth-film queue, archived ticket and a lost purchase response use one stable stage', async ({page}) => {
+test('program cards, archived tickets and purchase retries share one stable stage with seven films', async ({page}) => {
   if ((page.viewportSize()?.width ?? 1000) <= 500) await page.setViewportSize({width:320,height:640})
   const extra={...catalog.programs[0]!,id:'extra',name:'第七场'}, current={...catalog,programs:[...catalog.programs,extra]}
   const first = catalog.programs[0]!, sixth=catalog.programs[5]!, old=LEGACY_PROGRAMS[1]
@@ -121,22 +129,30 @@ test('a seventh entry, explicit sixth-film queue, archived ticket and a lost pur
     return r.fulfill({json:wallet()})
   })
   const {desk}=await openDesk(page)
-  const cards=desk.locator('.shows button'), queue=desk.getByRole('combobox',{name:'排下一场'})
+  const cards=desk.locator('.shows button'), stageTitle=desk.locator('.film-cover strong')
   await expect(cards).toHaveCount(7)
   const initial=await layout(desk)
   await desk.getByRole('button',{name:'请愿上梁小号'}).click()
   await expect(desk.getByRole('region',{name:'梁小号投稿'})).toBeVisible()
   expect(await desk.boundingBox()).toEqual(initial[0])
   await desk.getByRole('button',{name:'节目点映'}).click()
-  await queue.selectOption({label:sixth.name})
+  await cards.filter({hasText:sixth.name}).click()
+  await expect(stageTitle).toHaveText(sixth.name)
+  await cards.last().click()
+  await expect(stageTitle).toHaveText(extra.name)
+  await cards.first().click()
+  await expect(stageTitle).toHaveText(first.name)
   expect(films).toHaveLength(0)
+  expect(orders).toHaveLength(0)
   await desk.getByRole('button',{name:'看引子'}).click()
   await expect(desk.getByRole('status')).toHaveText('引子放完了')
   expect(orders).toHaveLength(0)
   await desk.getByRole('button',{name:/确认点这场/}).click()
   await expect(desk.getByRole('status')).toContainText('回执待确认')
   await desk.getByRole('button',{name:'重试播放或核对回执'}).click()
-  await expect(cards.filter({hasText:sixth.name})).toHaveAttribute('aria-pressed','true')
+  await expect(desk.getByRole('status')).toHaveText('谢幕')
+  await expect(cards.first()).toHaveAttribute('aria-pressed','true')
+  await expect(desk.locator('.stage video')).toHaveAttribute('aria-label',first.name)
   expect(new Set(orders).size).toBe(1);expect(orders).toHaveLength(2)
   expect(films).toEqual([first.id+'@'+first.sha256])
   expect(await layout(desk)).toEqual(initial)
@@ -148,6 +164,34 @@ test('a seventh entry, explicit sixth-film queue, archived ticket and a lost pur
   expect(films.at(-1)).toBe(old.id+'@'+old.sha256);expect(orders).toHaveLength(2)
 })
 
+
+test('switching programs while a purchase is preparing cancels the old media before any charge', async ({page}) => {
+  const first = catalog.programs[0]!, last = catalog.programs.at(-1)!
+  let orders = 0
+  let releaseFirst!: () => void
+  const held = new Promise<void>(resolve => { releaseFirst = resolve })
+  const mediaId = (url: string) => new URL(url).searchParams.get('id')
+  await page.route('**/liangxiang/api/theater',route => route.fulfill({json:{catalog,balance:100_000_000,tickets:[]}}))
+  await page.route('**/liangxiang/api/theater/media?*', async route => {
+    if (mediaId(route.request().url()) === first.id) await held
+    await route.fulfill({contentType:'video/webm',path:clip})
+  })
+  await page.route('**/liangxiang/api/theater/order',route => { orders++; return route.fulfill({status:409}) })
+  const {desk} = await openDesk(page)
+  const pending = page.waitForRequest(req => mediaId(req.url()) === first.id)
+  try {
+    await desk.getByRole('button',{name:/确认点这场/}).click()
+    await pending
+    await desk.locator('.shows button').last().click()
+    await expect(desk.locator('.film-cover strong')).toHaveText(last.name)
+  } finally {
+    releaseFirst()
+  }
+  await desk.getByRole('button',{name:'看引子'}).click()
+  await expect(desk.getByRole('status')).toHaveText('引子放完了')
+  await expect(desk.locator('video')).toHaveAttribute('aria-label',last.name)
+  expect(orders).toBe(0)
+})
 
 test('decode failure and browser playback refusal leave the real purchase action unsent', async ({page}) => {
   let corrupt = true, orders = 0

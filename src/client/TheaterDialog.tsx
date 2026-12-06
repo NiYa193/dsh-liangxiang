@@ -23,7 +23,7 @@ const styles = `
 [data-liangxiang-theater] button:disabled{opacity:.55;cursor:default}
 [data-liangxiang-theater] .stage{position:relative;background:#1c293b;border-radius:9px;overflow:hidden;display:grid;place-items:center;aspect-ratio:4/3;width:100%;max-height:44dvh;color:#d5e5fa}
 [data-liangxiang-theater] video{position:absolute;inset:0;display:block;width:100%;height:100%;object-fit:contain}
-[data-liangxiang-theater] .actions{display:grid;grid-template-columns:minmax(0,.85fr) minmax(0,1.65fr) minmax(0,1fr);gap:6px;margin:10px 0}
+[data-liangxiang-theater] .actions{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2fr);gap:6px;margin:10px 0}
 [data-liangxiang-theater] .actions button{min-width:0;padding:5px 2px;white-space:nowrap;font-size:12px}
 [data-liangxiang-theater] p{margin:6px 0}
 [data-liangxiang-theater] .foot{display:grid;grid-template-columns:minmax(0,1fr) max-content;align-items:center;gap:6px;box-sizing:content-box;height:26px;border-top:1px solid var(--liangxiang-main-line);padding-top:5px;color:var(--liangxiang-main-sub);font-size:12px;line-height:16px}
@@ -66,13 +66,12 @@ const styles = `
 [data-liangxiang-theater] .film-cover img{display:block;margin:0 auto;width:80px;height:min(80px,10dvh);object-fit:contain}
 [data-liangxiang-theater] .film-cover strong{font-size:clamp(18px,4vw,25px)}
 [data-liangxiang-theater] .film-cover small,[data-liangxiang-theater] .film-cover span{color:var(--liangxiang-main-sub)}
-[data-liangxiang-theater] .actions select{display:block;min-width:0;width:100%;font:inherit;font-size:12px;padding:4px 2px;color:var(--liangxiang-main-deep);background:var(--liangxiang-main-soft);border:1px solid var(--liangxiang-main-line);border-radius:7px;text-overflow:ellipsis}
 [data-liangxiang-theater] .foot{grid-template-columns:minmax(0,1fr) auto;height:34px}
 [data-liangxiang-theater] .foot small{max-width:15em}
 [data-liangxiang-theater] .foot small button{margin-inline-start:4px}
 [data-liangxiang-theater] .foot>span{min-width:0;line-height:15px}
 [data-liangxiang-theater] .foot>span>span{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-@media(max-width:410px){[data-liangxiang-theater] .actions{grid-template-columns:minmax(0,.72fr) minmax(0,1.45fr) minmax(0,1.08fr)}[data-liangxiang-theater] .shows{grid-template-columns:minmax(0,1fr);height:119px;grid-auto-rows:35px}[data-liangxiang-theater] .shows button{display:flex;align-items:center;justify-content:space-between;gap:5px}[data-liangxiang-theater] .shows span{flex-shrink:0}}
+@media(max-width:410px){[data-liangxiang-theater] .shows{grid-template-columns:minmax(0,1fr);height:119px;grid-auto-rows:35px}[data-liangxiang-theater] .shows button{display:flex;align-items:center;justify-content:space-between;gap:5px}[data-liangxiang-theater] .shows span{flex-shrink:0}}
 `
 
 const keyOf = (p: TheaterProgram) => editionKey(p.id,p.sha256)
@@ -88,7 +87,7 @@ function Desk({sound,onClose,scope,practice,setPractice,section,setSection}: Des
   practice:string;setPractice(v:string):void;section:'film'|'radio';setSection(v:'film'|'radio'):void
 }): ReactElement {
   const dialog = useRef<HTMLDialogElement>(null)
-  const [receipts,setReceipts] = useState(false), [selected,select] = useState(''), [next,setNext] = useState('')
+  const [receipts,setReceipts] = useState(false), [selected,select] = useState('')
   const [wallet,setWallet] = useState<TheaterWallet | null>(null), [walletError,setWalletError] = useState(false)
   const readVersion = useRef(0), writing = useRef(false), receivedAt = useRef(0)
   const [clock,tick] = useState(0)
@@ -113,7 +112,6 @@ function Desk({sound,onClose,scope,practice,setPractice,section,setSection}: Des
   const show = known.get(current), ticket = tickets.get(current)
   const serverNow = wallet?.server_time === undefined ? clock : wallet.server_time+Math.max(0,clock-receivedAt.current)
   const canBuy = live.some(p=>keyOf(p)===current)
-  const queued = live.find(p => keyOf(p) === next && next !== current)
   useEffect(() => {
     const modal = dialog.current!
     modal.showModal()
@@ -151,11 +149,6 @@ function Desk({sound,onClose,scope,practice,setPractice,section,setSection}: Des
   function working(value:boolean):void {
     writing.current=value;readVersion.current++;setOrdering(value)
   }
-  function choose(id: string): void {
-    if (ordering) return
-    select(id)
-    if (id === next) setNext('')
-  }
   return <dialog ref={dialog} data-liangxiang-theater="" aria-labelledby="liangxiang-theater-title"
     onCancel={event => {event.preventDefault();onClose()}} onKeyDown={event => event.stopPropagation()}
     onClick={event => {if (event.target === dialog.current) {const box = dialog.current.getBoundingClientRect()
@@ -171,18 +164,13 @@ function Desk({sound,onClose,scope,practice,setPractice,section,setSection}: Des
         {!!records.size && <button disabled={ordering} aria-pressed={receipts} onClick={() => setReceipts(true)}>我的票根 · {records.size}</button>}</div>
       <div className="shows" aria-label={receipts ? '购票记录' : '节目库'}>{items.map(key => {
         const t = receipts ? records.get(key) : tickets.get(key), p = known.get(receipts && t ? editionKey(t.program,t.version) : key)
-        return <button key={key} disabled={ordering} aria-pressed={key === selection} onClick={() => choose(key)}>
-          <b>{p?.name ?? t?.program}</b><span>{receipts && t ? ticketTime(t.at)+' 出票' : p ? p.character + ' · ' + Math.round(p.durationMs/1000) + ' 秒' : '历史场次'}{t ? validTicket(t,serverNow) ? ' · 有票' : ' · 已到期' : ''}{queued && keyOf(queued) === key ? ' · 待播' : ''}</span>
+        return <button key={key} disabled={ordering} aria-pressed={key === selection} onClick={() => select(key)}>
+          <b>{p?.name ?? t?.program}</b><span>{receipts && t ? ticketTime(t.at)+' 出票' : p ? p.character + ' · ' + Math.round(p.durationMs/1000) + ' 秒' : '历史场次'}{t ? validTicket(t,serverNow) ? ' · 有票' : ' · 已到期' : ''}</span>
         </button>
       })}</div>
       {show ? <TheaterPlayer key={current} show={show} receipt={record ?? ticket} receiptExpired={!validTicket(record ?? ticket,serverNow)} ticket={validTicket(ticket,serverNow) ? ticket : undefined}
         canBuy={canBuy} practice={practice} sound={sound} scope={scope} wallet={wallet} visible={section === 'film'}
-        onWallet={acceptWallet} onIssued={id=>{if (receipts) select(id)}} onRefresh={()=>reload(n=>n+1)} onOrdering={working} onEnded={() => { if (queued) { setReceipts(false); choose(keyOf(queued)) } }}
-        queueControl={<select aria-label="排下一场" disabled={ordering || !live.some(p => keyOf(p) !== current)}
-          value={queued ? keyOf(queued) : ''} onChange={e => setNext(e.currentTarget.value)}>
-          <option value="">{queued ? '清空待播' : '排下一场'}</option>
-          {live.filter(p => keyOf(p) !== current).map(p => <option key={keyOf(p)} value={keyOf(p)}>{p.name}</option>)}
-        </select>}/> : <><div className="stage">{ticket ? '此版片源暂不可用' : walletError ? '香火钱包暂时无法连接' : wallet ? '暂无在映节目' : '正在读取节目库…'}</div>
+        onWallet={acceptWallet} onIssued={id=>{if (receipts) select(id)}} onRefresh={()=>reload(n=>n+1)} onOrdering={working}/> : <><div className="stage">{ticket ? '此版片源暂不可用' : walletError ? '香火钱包暂时无法连接' : wallet ? '暂无在映节目' : '正在读取节目库…'}</div>
           <div className="actions" aria-hidden="true" style={{visibility:'hidden'}}><button disabled>看引子</button><button disabled>点映</button></div>
           <footer className="foot">{record && <span>私人票根 · {record.id.slice(0,8)} · 已付 {formatMarketIncense(record.paid)} 炷</span>}
           {walletError && <button onClick={() => reload(n => n+1)}>重新载入</button>}</footer></>}

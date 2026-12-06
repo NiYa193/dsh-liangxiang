@@ -11,7 +11,7 @@ type Action = 'intro' | 'buy' | 'replay'
 interface Props {
   show: TheaterProgram; ticket?: TheaterTicket | undefined; receipt?: TheaterTicket | undefined; wallet: TheaterWallet | null; sound: SoundLevel
   canBuy:boolean; receiptExpired:boolean; practice:string; onRefresh():void; onIssued(id:string):void
-  scope: string; visible: boolean; queueControl: ReactElement; onEnded(): void
+  scope: string; visible: boolean
   onWallet(wallet: TheaterWallet): void; onOrdering(busy: boolean): void
 }
 
@@ -30,7 +30,7 @@ function decode(player: HTMLVideoElement, url: string, signal: AbortSignal): Pro
   })
 }
 
-export function TheaterPlayer({show,ticket,receipt,receiptExpired,wallet,sound,scope,practice,canBuy,visible,queueControl,onEnded,onWallet,onOrdering,onRefresh,onIssued}:Props): ReactElement {
+export function TheaterPlayer({show,ticket,receipt,receiptExpired,wallet,sound,scope,practice,canBuy,visible,onWallet,onOrdering,onRefresh,onIssued}:Props): ReactElement {
   const video = useRef<HTMLVideoElement>(null), url = useRef(''), active = useRef<AbortController | null>(null)
   const intro = useRef(false), request = useRef<{id:string;price:number}|null>(null), sending = useRef(false)
   const [busy,setBusy] = useState(false), [ready,setReady] = useState(false), [notice,setNotice] = useState('')
@@ -149,13 +149,12 @@ export function TheaterPlayer({show,ticket,receipt,receiptExpired,wallet,sound,s
         onTimeUpdate={() => {
           const p = video.current
           if (intro.current && p && p.currentTime >= 1.5) { p.pause(); intro.current=false; setNotice('引子放完了') }
-        }} onEnded={() => { if (intro.current) setNotice('引子放完了'); else {setNotice('谢幕');onEnded()} }}/>
+        }} onEnded={() => setNotice(intro.current ? '引子放完了' : '谢幕')}/>
     </div>
     <div className="actions">
       <button disabled={busy || (!canBuy && !ticket)} onClick={() => void start('intro')}>看引子</button>
       <button className="buy" disabled={busy || (!ticket && (!canBuy || !wallet || wallet.balance < price))}
         onClick={() => void start(ticket ? 'replay' : 'buy')}>{ticket ? (receiptExpired ? '用新票重看' : '凭票重看') : !canBuy ? '该版已下架' : (receipt ? '重新购票' : '确认点这场')+' · '+studioAmount(price)+' 炷'}</button>
-      {queueControl}
     </div>
     <footer className="foot"><span title={receipt?.id}>{receipt
       ? <><span>私人票根 · {receipt.id.slice(0,8)} · 已付 {studioAmount(receipt.paid)} 炷</span>
