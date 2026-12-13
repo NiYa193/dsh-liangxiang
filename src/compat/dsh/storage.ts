@@ -41,6 +41,7 @@ import {
   type CommunityKeypair,
 } from '../../host/community-keys.ts'
 import type { DailyUsageRecord, SessionUsageWatermark } from '../../host/usage-ledger.ts'
+import type { OnlineDailyUsage } from '../../host/usage-projection.ts'
 import type { HostAuthorityPreference } from '../../shared/wire.ts'
 import { parseDayEndState, type DayEndPersistence, type DayEndState } from '../../shared/day-end.ts'
 import type { DshKvTable, DshOpenDomain, DshStorageDomainFacility, DshValueSchema } from './host-services.ts'
@@ -101,6 +102,24 @@ const dailyUsageSchema: DshValueSchema = {
       weightCarry: record.weightCarry === undefined ? 0 : requireCountField(record, 'weightCarry'),
       observedAt: requireCountField(record, 'observedAt'),
     }
+  },
+}
+
+// Only the online projection has an owner. Omitted means a pre-upgrade
+// observation, null means no key could be recovered for that observation.
+const onlineDailyUsageSchema = {
+  parse(raw: unknown): OnlineDailyUsage & { usageOwner?: string | null } {
+    const row = dailyUsageSchema.parse(raw) as OnlineDailyUsage
+    const { usageOwner, claim } = asStoredRecord(raw)
+    if (claim !== undefined) {
+      const marker = asStoredRecord(claim)
+      const confirmed = requireCountField(marker, 'confirmed')
+      const through = requireCountField(marker, 'through')
+      if (confirmed > through || through > row.inputTokens + row.outputTokens) throw new RecordShapeError('invalid claim range')
+      row.claim = { confirmed, through, ledgerBefore: marker.ledgerBefore === null ? null : requireCountField(marker, 'ledgerBefore') }
+    }
+    if (usageOwner === undefined) return row
+    return { ...row, usageOwner: typeof usageOwner === 'string' && INSTALLATION_ID_PATTERN.test(usageOwner) ? usageOwner : null }
   },
 }
 
@@ -346,7 +365,7 @@ const LIANGXIANG_DOMAIN_SPEC = {
   version: LIANGXIANG_DOMAIN_VERSION,
   tables: {
     watermarks: { valueSchema: watermarkSchema },
-    daily_usage: { valueSchema: dailyUsageSchema },
+    daily_usage: { valueSchema: onlineDailyUsageSchema },
     // v0.8.1 and older mixed local gameplay into this domain. These tables
     // remain declared only so v0.8.2 can copy them safely. Legacy rows stay as
     // a non-destructive rollback copy and are no longer used for local play.
@@ -400,9 +419,11 @@ export type LiangxiangCorePersistedState = Pick<
 /** Community/core storage: shared observation HWM plus online claim projection. */
 export interface LiangxiangCorePersistencePort {
   putWeightPolicies?: (policies: readonly IncenseWeightPolicy[]) => void
-  load(): Promise<LiangxiangCorePersistedState>
+  /** Omit the owner only for the legacy offline migration and shared cursors. */
+  load(installationId?: string): Promise<LiangxiangCorePersistedState>
   putWatermark(sessionId: string, watermark: SessionUsageWatermark): void
-  putDailyUsage(businessDate: string, record: DailyUsageRecord): void
+  putDailyUsage(businessDate: string, record: OnlineDailyUsage, installationId: string | null): void
+  saveClaim(businessDate: string, record: OnlineDailyUsage, installationId: string | null): Promise<void>
   deleteDailyUsage(businessDate: string): void
 }
 
@@ -457,22 +478,31 @@ export async function openLiangxiangPersistence(
     )
   }
 
+  const saveClaim = (date: string, row: OnlineDailyUsage, usageOwner: string | null) =>
+    dailyUsage.put(date, { ...row, usageOwner })
+
   const port: LiangxiangCorePersistencePort = {
-    load(): Promise<LiangxiangCorePersistedState> {
+    load(installationId): Promise<LiangxiangCorePersistedState> {
+      const rows = new Map<string, DailyUsageRecord>()
+      for (const [date, raw] of dailyUsage.entries()) {
+        const { usageOwner, ...row } = onlineDailyUsageSchema.parse(raw)
+        if (installationId === undefined || usageOwner === undefined || usageOwner === installationId) rows.set(date, row)
+      }
       // Reads are synchronous from validated in-memory state (open already
       // parsed every record through the schemas above).
       return Promise.resolve({
         weightPolicies: settingsTable.get('model_weights') === undefined ? []
           : ((settingsSchema.parse(settingsTable.get('model_weights')) as { weightPolicies?: IncenseWeightPolicy[] }).weightPolicies ?? []),
         watermarks: loadTable(watermarks, (raw) => watermarkSchema.parse(raw) as SessionUsageWatermark),
-        dailyUsage: loadTable(dailyUsage, (raw) => dailyUsageSchema.parse(raw) as DailyUsageRecord),
+        dailyUsage: rows,
         ledgers: loadTable(ledgers, (raw) => ledgerSchema.parse(raw) as { usedIncense: number }),
         aggregates: loadTable(aggregates, (raw) => aggregateSchema.parse(raw) as GlobalVoteAggregate),
         votes: loadTable(votes, (raw) => voteSchema.parse(raw) as PersistedVoteRecord),
       })
     },
     putWatermark: (sessionId, watermark) => writeBehind('watermark', () => watermarks.put(sessionId, watermark)),
-    putDailyUsage: (businessDate, record) => writeBehind('daily_usage', () => dailyUsage.put(businessDate, record)),
+    putDailyUsage: (date, record, usageOwner) => writeBehind('daily_usage', () => saveClaim(date, record, usageOwner)),
+    saveClaim,
     deleteDailyUsage: (businessDate) => writeBehind('daily_usage-delete', () => dailyUsage.delete(businessDate)),
     putWeightPolicies: policies => {
       // Old 1.1.6 validates every settings row as an authorityPreference.
@@ -489,16 +519,20 @@ export async function openLiangxiangPersistence(
     resolve(): Promise<CommunityKeypair> {
       if (identityInFlight !== null) return identityInFlight
       const run = (async (): Promise<CommunityKeypair> => {
-      const stored = identityTable.get(IDENTITY_KEY)
-      if (stored !== undefined) {
-        const parsed = identitySchema.parse(stored) as CommunityKeypair | { installationId: string }
-        if ('privateKeyPem' in parsed && parsed.privateKeyPem.length > 0) {
-          return parsed
+        const stored = identityTable.get(IDENTITY_KEY)
+        if (stored !== undefined) {
+          const parsed = identitySchema.parse(stored) as CommunityKeypair | { installationId: string }
+          if ('privateKeyPem' in parsed && parsed.privateKeyPem.length > 0) return parsed
         }
-      }
-      const minted = generateCommunityKeypair()
-      await identityTable.put(IDENTITY_KEY, minted)
-      return minted
+        // Fence old unowned rows *before* saving a replacement key. A restart
+        // between writes must never let the new identity claim these totals.
+        for (const [date, raw] of dailyUsage.entries()) {
+          const row = onlineDailyUsageSchema.parse(raw)
+          if (row.usageOwner === undefined) await dailyUsage.put(date, { ...row, usageOwner: null })
+        }
+        const minted = generateCommunityKeypair()
+        await identityTable.put(IDENTITY_KEY, minted)
+        return minted
       })()
       identityInFlight = run
       void run.finally(() => { if (identityInFlight === run) identityInFlight = null }).catch(() => undefined)

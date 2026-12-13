@@ -23,9 +23,16 @@ import {
   type SessionUsageWatermark,
 } from './usage-ledger.ts'
 
+/** Local positions in a single owner's daily row, never sent to the server.
+ * Through may exceed confirmed only while a reply is uncertain. */
+export interface OnlineDailyUsage extends DailyUsageRecord {
+  claim?: { confirmed: number, through: number, ledgerBefore: number | null }
+}
+
 export interface UsageProjectionSink {
   putWatermark: (sessionId: string, watermark: SessionUsageWatermark) => void
-  putDailyUsage: (businessDate: string, record: DailyUsageRecord) => void
+  putDailyUsage: (businessDate: string, record: OnlineDailyUsage) => void
+  saveClaim?: (businessDate: string, record: OnlineDailyUsage) => Promise<void>
   deleteDailyUsage: (businessDate: string) => void
 }
 
@@ -41,7 +48,7 @@ export class UsageProjection {
   private readonly warn: (message: string) => void
 
   private watermarks = new Map<string, SessionUsageWatermark>()
-  private daily = new Map<string, DailyUsageRecord>()
+  private daily = new Map<string, OnlineDailyUsage>()
   private sink: UsageProjectionSink | null = null
   // The first clock read can straddle either the local or server midnight.
   private readonly provisional = new Map<string, { base: DailyUsageRecord, rows: DailyUsageRecord[] }>()
@@ -126,8 +133,7 @@ export class UsageProjection {
       this.watermarks.set(sessionId, settled.watermark)
       this.sink?.putWatermark(sessionId, settled.watermark)
       if (settled.record === day) return false
-      this.daily.set(date, settled.record)
-      this.sink?.putDailyUsage(date, settled.record)
+      this.saveObservation(date, settled.record)
       return true
     }
     if (!isDshTokenUsageBuckets(value)) {
@@ -160,9 +166,20 @@ export class UsageProjection {
       now,
     )
     if (bucketDate === undefined) this.rememberProvisional(businessDate, updated)
-    this.daily.set(businessDate, updated)
-    this.sink?.putDailyUsage(businessDate, updated)
+    this.saveObservation(businessDate, updated)
     return true
+  }
+
+  private saveObservation(date: string, row: DailyUsageRecord): void {
+    const previous = this.daily.get(date)
+    // Rows written before claim checkpoints used the local total as an
+    // upper bound on what might have been sent. Never extend it with new work.
+    const claim = previous?.claim ?? { confirmed: 0, through: previous ? computeEffectiveTokens(previous) : 0, ledgerBefore: null }
+    // If every provisional delta moved to a different business date,
+    // restore the original row unchanged, including legacy metadata.
+    const updated = row === this.provisional.get(date)?.base ? row : { ...row, claim }
+    this.daily.set(date, updated)
+    this.sink?.putDailyUsage(date, updated)
   }
 
   private rememberProvisional(date: string, record: DailyUsageRecord): void {
@@ -214,17 +231,19 @@ export class UsageProjection {
         before = after
       }
     }
-    groups.clear()
-    if (!moved) return
+    if (!moved) {
+      groups.clear()
+      return
+    }
     for (const [date, row] of corrected) {
       if (row === EMPTY_DAILY_USAGE) {
         this.daily.delete(date)
         this.sink?.deleteDailyUsage(date)
       } else {
-        this.daily.set(date, row)
-        this.sink?.putDailyUsage(date, row)
+        this.saveObservation(date, row)
       }
     }
+    groups.clear()
   }
 
   /** The host's local business date (its own timezone configuration). */
@@ -250,14 +269,41 @@ export class UsageProjection {
     }
   }
 
-  /**
-   * Forget today's observed totals. Watermarks stay so still-open sessions
-   * cannot dump their cumulative usage as a new contribution.
-   */
-  discardDailyTotals(): void {
+  /** Preserve the exact range that could have reached the server. An
+   * unrelated existing balance cannot acknowledge unsent observations. */
+  initialBaseline(date: string, claimedUsage: number): number {
+    const row = this.daily.get(date)
+    if (!row) return 0
+    if (!row.claim) return Math.min(claimedUsage, computeEffectiveTokens(row))
+    const { confirmed, through, ledgerBefore } = row.claim
+    // Legacy rows lack an anchored submission. New rows record one atomic
+    // request. Any partial advance can be a terminal cap with a lost reply.
+    if (ledgerBefore === null) return Math.min(through, claimedUsage)
+    return claimedUsage > ledgerBefore ? through : confirmed
+  }
+
+  /** Save the pending range before dispatch so recovery can compare it with
+   * the authoritative ledger, even after an interrupted response. */
+  checkpoint(date: string, confirmed: number, through = confirmed, ledgerBefore = 0): Promise<void> | undefined {
+    const row = this.daily.get(date)
+    if (!row || !this.sink) return
+    const updated = { ...row, claim: { confirmed, through, ledgerBefore } }
+    this.daily.set(date, updated)
+    if (this.sink.saveClaim) return this.sink.saveClaim(date, updated)
+    this.sink.putDailyUsage(date, updated)
+  }
+
+  /** Drop the previous owner's projection, including pending half tokens.
+   * Keep session replay fences and leave the owner's stored records intact. */
+  detachDailyTotals(): void {
     this.provisional.clear()
-    const dates = [...this.daily.keys()]
     this.daily.clear()
+  }
+
+  /** Explicit repair also discards the stored observations. */
+  discardDailyTotals(): void {
+    const dates = [...this.daily.keys()]
+    this.detachDailyTotals()
     for (const date of dates) this.sink?.deleteDailyUsage(date)
   }
 

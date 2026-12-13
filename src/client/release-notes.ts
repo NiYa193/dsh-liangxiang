@@ -5,7 +5,7 @@
  * test deliberately fails when a version bump forgets to refresh this copy.
  * This is cosmetic localStorage only and never participates in authority.
  */
-export const RELEASE_NOTES_VERSION = '2.0.2-alpha.1'
+export const RELEASE_NOTES_VERSION = '2.0.2-alpha.2'
 export const RELEASE_NOTES_DISPLAY_VERSION = RELEASE_NOTES_VERSION.split('-')[0]!
 export const RELEASE_NOTES_TITLE = `梁相${RELEASE_NOTES_DISPLAY_VERSION}更新介绍`
 export const RELEASE_NOTES_SLOGAN = '换了梁案，香火也对得上。'
@@ -13,6 +13,7 @@ export const RELEASE_NOTES_HIGHLIGHTS = [
   { icon: 'waves', title: '今日梁案', copy: '同一天换案，梁位和梁子跟着新题目一起换。' },
   { icon: 'market', title: '本案统计', copy: '三界香火和五行香客只显示当前这一案的数字。' },
   { icon: 'waves', title: '跨日更新', copy: '过了零点，迟到的旧消息不会再把梁案切回昨天。' },
+  { icon: 'market', title: '换绑身份', copy: '换个社区身份，旧用量不会重复凝香，新用量照常计入。' },
 ] as const
 export const RELEASE_NOTES_ITEMS = RELEASE_NOTES_HIGHLIGHTS.map(item => `${item.title}　${item.copy}`)
 export const RELEASE_NOTES_GROUP_NAME = '梁相上香QQ群'

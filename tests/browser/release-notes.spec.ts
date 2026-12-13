@@ -30,7 +30,7 @@ test('an upgrader sees accessible version notes once, starting from the heading'
   expect(await dialog.evaluate(element => ({ width: element.getBoundingClientRect().width, height: element.getBoundingClientRect().height }))).toEqual({ width: 256, height: 384 })
   await expect(dialog.locator('.u-slogan')).toHaveText('换了梁案，香火也对得上。')
   await expect(dialog.locator('.u-benefits > li')).toHaveText([...RELEASE_NOTES_ITEMS])
-  await expect(dialog.locator('.u-benefits b')).toHaveText(['今日梁案', '本案统计', '跨日更新'])
+  await expect(dialog.locator('.u-benefits b')).toHaveText(['今日梁案', '本案统计', '跨日更新', '换绑身份'])
   await expect(dialog.locator('.u-times span')).toHaveText(['9点开盘','19点定梁','22点揭晓'])
   await expect(dialog).not.toContainText(/三盘香池|早、午、晚盘|午夜收盘/)
   await expect(dialog.locator('nav button')).toHaveText(['梁股怎么玩', '社群', '鸣谢'])

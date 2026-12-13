@@ -91,9 +91,10 @@ export function apply(ctx: DshHostContext): void {
     backendUrl,
     defaultAuthorityPreference,
   } = resolveHostRuntimeConfig(process.env, warn)
-  const identityRef: { current: CommunityKeypair | null } = { current: null }
   const local = new FakeAuthoritativeLiangService(serviceConfig, systemClock, warn)
-  const createOnlineService = (): BackendLiangService => new BackendLiangService({
+  const createOnlineService = (): BackendLiangService => {
+    const identityRef: { current: CommunityKeypair | null } = { current: null }
+    return new BackendLiangService({
       client: createBackendClient({
         baseUrl: backendUrl,
         signer: () => identityRef.current,
@@ -103,6 +104,7 @@ export function apply(ctx: DshHostContext): void {
       warn,
       identityRef,
     })
+  }
   const slot = new DayEndService(local, systemClock, () => modeTransitioning, warn)
   const service = slot
   let online: BackendLiangService | null = defaultAuthorityPreference === 'online'
@@ -155,10 +157,18 @@ export function apply(ctx: DshHostContext): void {
   }
 
   const hydrateOnline = async (candidate: BackendLiangService, core: LiangxiangPersistenceHandle): Promise<void> => {
-    const persisted = await core.port.load()
-    candidate.hydrateUsage(persisted.watermarks, persisted.dailyUsage, core.port)
+    const identity = await core.identity.resolve()
+    assertActive()
+    const persisted = await core.port.load(identity.installationId)
+    assertActive()
+    candidate.attachCommunityIdentity(identity)
+    candidate.hydrateUsage(persisted.watermarks, persisted.dailyUsage, {
+      putWatermark: core.port.putWatermark,
+      putDailyUsage: (date, row) => core.port.putDailyUsage(date, row, candidate.installation),
+      saveClaim: (date, row) => core.port.saveClaim(date, row, candidate.installation),
+      deleteDailyUsage: core.port.deleteDailyUsage,
+    })
     candidate.setAccountingAvailable(accountingAvailable)
-    candidate.attachCommunityIdentity(await core.identity.resolve())
   }
 
   const waitForModeStorage = async (): Promise<LiangxiangPersistenceHandle> => {
@@ -276,7 +286,9 @@ export function apply(ctx: DshHostContext): void {
         local.markReadyMemoryOnly('storage domain did not attach within the startup window')
         slot.use(local, false)
       } else {
-        const candidate = createOnlineService()
+        // Key creation can still be in progress. Keep the same service so
+        // late hydration attaches the durable key to the visible instance.
+        const candidate = online ?? createOnlineService()
         online = candidate
         slot.use(candidate, false)
         candidate.markReadyMemoryOnly('storage domain did not attach within the startup window')
@@ -410,7 +422,7 @@ export function apply(ctx: DshHostContext): void {
               local.markReadyMemoryOnly('storage domain open failed')
               slot.use(local, false)
             } else {
-              const candidate = createOnlineService()
+              const candidate = online ?? createOnlineService()
               online = candidate
               slot.use(candidate, false)
               candidate.markReadyMemoryOnly('storage domain open failed')

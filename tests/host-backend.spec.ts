@@ -13,6 +13,8 @@ import { BackendClientError, createBackendClient, type BackendClient } from '../
 import { AUTO_DUMP_PERIOD_MS, DayEndService } from '../src/host/day-end-service.ts'
 import { DEFAULT_DAY_END, type DayEndState } from '../src/shared/day-end.ts'
 import { BackendLiangService } from '../src/host/backend-service.ts'
+import type { DailyUsageRecord, SessionUsageWatermark } from '../src/host/usage-ledger.ts'
+import type { UsageProjectionSink } from '../src/host/usage-projection.ts'
 import { generateCommunityKeypair, type CommunityKeypair } from '../src/host/community-keys.ts'
 import { wireToViewState } from '../src/client/store.ts'
 import { parseWireState } from '../src/shared/wire.ts'
@@ -1285,6 +1287,247 @@ describe('Host case consistency', () => {
     expect(claims.mock.calls).toEqual([
       [INSTALLATION, 150_000, initial.businessDate], [INSTALLATION, 1_234, outcome.state.businessDate],
     ])
+  })
+
+  for (const signed of [false, true]) {
+    it((signed ? 'signed' : 'unsigned') + ' rebind credits only the new suffix despite a late old receipt', async () => {
+      const { s, owner, initial, observe, held, claims } = await setup(signed)
+      const next = generateCommunityKeypair('b'.repeat(64))
+      observe(50_000)
+      await held.received
+      try {
+        if (signed) {
+          s.backend.issueAdmissionTickets(1)
+          s.host.attachCommunityIdentity(next)
+        } else s.host.attachIdentity(next.installationId)
+        await s.host.refreshBootstrap()
+        observe(50_000) // A replay of the old session must not move the new wallet.
+        observe(51_234)
+      } finally { held.release() }
+      const before = signed ? 500_000 : 0
+      await waitFor(() => claims.mock.calls.length >= 2, 'a claim from the new identity')
+      expect(claims.mock.calls).toEqual([
+        [owner, initial.personal.effectiveTokensToday + 50_000, initial.businessDate],
+        [next.installationId, before + 1_234, initial.businessDate],
+      ])
+      await waitFor(() => frame(s).personal.confirmedEffectiveTokensToday === before + 1_234, 'only the new suffix')
+      expect(s.backend.dailyState(owner).authoritative_personal_state.claimed_effective_tokens)
+        .toBe(initial.personal.effectiveTokensToday + 50_000)
+      expect(s.backend.dailyState(next.installationId).authoritative_personal_state.claimed_effective_tokens)
+        .toBe(before + 1_234)
+    })
+  }
+
+  it('rebind keeps new work observed during bootstrap on top of an existing ledger', async () => {
+    const { s, initial, observe, held, claims } = await setup()
+    const next = 'inst-existing-ledger'
+    s.backend.applyTokenClaim(next, { claim_business_date: initial.businessDate, claimed_effective_tokens: 150_000 })
+    observe(50_000)
+    await held.received
+    held.release()
+    await waitFor(() => frame(s).personal.confirmedEffectiveTokensToday === 50_000, 'the first claim')
+    s.host.attachIdentity(next)
+    observe(51_234)
+    s.host.attachIdentity(next) // An idempotent reattach must not reset that suffix.
+    await s.host.refreshBootstrap()
+    expect(frame(s).personal.effectiveTokensToday).toBe(151_234)
+    await waitFor(() => frame(s).personal.confirmedEffectiveTokensToday === 151_234, 'the second claim')
+    expect(claims.mock.calls.map(([, target]) => target)).toEqual([50_000, 151_234])
+  })
+
+  it('rebind fences settled request replays and keeps fractional model carry private', async () => {
+    const s = await startStack({}, { disableCloudStream: true })
+    const claims = vi.spyOn(s.client, 'submitClaim')
+    const request = (start: number, tokens: number) => ({
+      startOffset: start, endOffset: start + 2, endedAt: s.clock.now(), provider: 'deepseek-official',
+      model: 'deepseek-flash', inputTokens: tokens, outputTokens: 0,
+    })
+    const old = request(1, 100_001)
+    const live = { kind: 'live', firstLiveSeq: 0 } as const
+    s.host.observeUsage(SESSION, { kind: 'settled-requests', throughOffset: 3, requests: [old] }, live)
+    await waitFor(() => frame(s).personal.confirmedEffectiveTokensToday === 50_000, 'the old settled batch')
+    s.host.attachIdentity('inst-settled-rebind')
+    await s.host.refreshBootstrap()
+    s.host.observeUsage(SESSION, {
+      kind: 'settled-requests', throughOffset: 6, requests: [old, request(4, 2_469)],
+    }, live)
+    expect(frame(s).personal.effectiveTokensToday).toBe(1_234)
+    await waitFor(() => frame(s).personal.confirmedEffectiveTokensToday === 1_234, 'the new settled batch')
+    expect(claims.mock.calls.map(([, target]) => target)).toEqual([50_000, 1_234])
+  })
+
+  it.each(['before send', 'lost reply', 'capped', 'capped lost reply', 'confirmed'])('rebind and restart preserves exactly one suffix (%s)', async timing => {
+    const capped = timing.startsWith('capped')
+    const s = await startStack(capped ? { LIANGXIANG_ABSURD_CLAIM_TOKENS: '50000' } : {}, { disableCloudStream: true })
+    const id = 'inst-rebind-restored'
+    const date = frame(s).businessDate
+    if (!capped) s.backend.applyTokenClaim(id, { claim_business_date: date, claimed_effective_tokens: 150_000 })
+    const rows = new Map<string, DailyUsageRecord>()
+    const marks = new Map<string, SessionUsageWatermark>()
+    const sink: UsageProjectionSink = {
+      putWatermark: (key, row) => marks.set(key, structuredClone(row)),
+      putDailyUsage: (day, row) => rows.set(day, structuredClone(row)),
+      deleteDailyUsage: day => rows.delete(day),
+    }
+    const live = { kind: 'live', firstLiveSeq: 0 } as const
+    const held = holdReply(s.client.submitClaim)
+    if (timing.endsWith('lost reply')) vi.spyOn(s.client, 'submitClaim').mockImplementationOnce(held.request)
+    s.host.attachIdentity(id)
+    s.host.hydrateUsage(marks, rows, sink)
+    const total = capped ? 100_000 : 1_234
+    observePro(s.host, SESSION, usage(total, 0, 0, 0), live)
+    const expected = capped ? 50_000 : 151_234
+    if (timing.endsWith('lost reply')) await held.received
+    else if (timing !== 'before send') {
+      await waitFor(() => frame(s).personal.confirmedEffectiveTokensToday === expected, 'the first receipt')
+    }
+    s.host.dispose()
+    held.release()
+    const client = createBackendClient({ baseUrl: s.client.baseUrl })
+    delete client.subscribeEvents
+    const claims = vi.spyOn(client, 'submitClaim')
+    const restored = new BackendLiangService({ client, clock: s.clock, claimDebounceMs: 0, timezone: 'Asia/Shanghai' })
+    try {
+      restored.hydrateUsage(new Map(marks), new Map(rows), sink)
+      restored.attachIdentity(id)
+      await restored.refreshBootstrap()
+      expect(restored.getWireState().personal.effectiveTokensToday).toBe(expected)
+      await waitFor(() => restored.getWireState().personal.confirmedEffectiveTokensToday === expected, 'restored claim')
+      observePro(restored, SESSION, usage(total + 77, 0, 0, 0), live)
+      await waitFor(() => restored.getWireState().personal.confirmedEffectiveTokensToday === expected + 77, 'only fresh work')
+      expect(claims.mock.calls.map(([, target]) => target)).toEqual(timing === 'before send' ? [expected, expected + 77] : [expected + 77])
+    } finally { restored.dispose() }
+  })
+
+  it.each([false, true])('retires a capped claim after a lost reply (older read pending: %s)', async stale => {
+    const targets: number[] = []
+    const s = await startStack({ LIANGXIANG_ABSURD_CLAIM_TOKENS: '50000' }, {
+      disableCloudStream: true,
+      beforeClaimAcknowledgement: async target => {
+        targets.push(target)
+        if (targets.length === 1) throw new BackendClientError('response lost')
+      },
+    })
+    const observe = (total: number) => observePro(s.host, SESSION, usage(total, 0, 0, 0), { kind: 'live', firstLiveSeq: 0 })
+    const older = holdReply(s.client.dailyState)
+    if (stale) {
+      vi.spyOn(s.client, 'dailyState').mockImplementationOnce(older.request)
+      void s.host.refreshPersonal()
+      await older.received
+    }
+    try {
+      observe(100_000)
+      if (stale) await waitFor(() => !frame(s).authorityAvailable, 'the lost claim response')
+    } finally { older.release() }
+    await waitFor(() => frame(s).personal.confirmedEffectiveTokensToday === 50_000, 'a partial server advance')
+    observe(100_077)
+    await waitFor(() => targets.length >= 2, 'only the fresh suffix')
+    expect(targets).toEqual([100_000, 50_077])
+    await waitFor(() => frame(s).personal.confirmedEffectiveTokensToday === 50_077, 'the exact total')
+  })
+
+  it('rebases unsent usage if a second Host advances the ledger while saving', async () => {
+    const s = await startStack({}, { disableCloudStream: true })
+    const date = frame(s).businessDate
+    const advance = (tokens: number) => s.backend.applyTokenClaim(INSTALLATION,
+      { claim_business_date: date, claimed_effective_tokens: tokens })
+    advance(150_000)
+    await s.host.refreshPersonal()
+    const started = Promise.withResolvers<void>()
+    const gate = Promise.withResolvers<void>()
+    const claims = vi.spyOn(s.client, 'submitClaim')
+    s.host.hydrateUsage(new Map(), new Map(), {
+      putWatermark: () => undefined, putDailyUsage: () => undefined, deleteDailyUsage: () => undefined,
+      saveClaim: async () => { started.resolve(); await gate.promise },
+    })
+    observePro(s.host, SESSION, usage(1_234, 0, 0, 0), { kind: 'live', firstLiveSeq: 0 })
+    await started.promise
+    try {
+      advance(200_000)
+      await s.host.refreshPersonal()
+      expect(frame(s).personal.effectiveTokensToday).toBe(201_234)
+    } finally { gate.resolve() }
+    await waitFor(() => frame(s).personal.confirmedEffectiveTokensToday === 201_234, 'the rebased suffix')
+    expect(claims.mock.calls).toEqual([[INSTALLATION, 201_234, date]])
+  })
+
+  it('rebind during a durable checkpoint never dispatches the old request with the new signer', async () => {
+    const s = await startStack({}, { disableCloudStream: true })
+    const started = Promise.withResolvers<void>()
+    const gate = Promise.withResolvers<void>()
+    const claims = vi.spyOn(s.client, 'submitClaim')
+    s.host.hydrateUsage(new Map(), new Map(), {
+      putWatermark: () => undefined, putDailyUsage: () => undefined, deleteDailyUsage: () => undefined,
+      saveClaim: async () => { started.resolve(); await gate.promise },
+    })
+    const observe = (total: number) => observePro(s.host, SESSION, usage(total, 0, 0, 0), { kind: 'live', firstLiveSeq: 0 })
+    observe(50_000)
+    await started.promise
+    try {
+      expect(claims).not.toHaveBeenCalled()
+      s.host.attachIdentity('inst-new-during-write')
+      await s.host.refreshBootstrap()
+      observe(51_234)
+    } finally { gate.resolve() }
+    await waitFor(() => frame(s).personal.confirmedEffectiveTokensToday === 1_234, 'the new signer')
+    expect(claims.mock.calls).toEqual([['inst-new-during-write', 1_234, frame(s).businessDate]])
+  })
+
+  it('rebind back to A waits for its old request to commit before claiming new usage', async () => {
+    const s = await startStack({}, { disableCloudStream: true })
+    const started = Promise.withResolvers<void>()
+    const gate = Promise.withResolvers<void>()
+    const submit = s.client.submitClaim.bind(s.client)
+    const claims = vi.spyOn(s.client, 'submitClaim').mockImplementationOnce(async (...args) => {
+      started.resolve()
+      await gate.promise
+      return submit(...args)
+    })
+    const observe = (total: number) => observePro(s.host, SESSION, usage(total, 0, 0, 0), { kind: 'live', firstLiveSeq: 0 })
+    observe(50_000)
+    await started.promise
+    try {
+      s.host.attachIdentity('inst-rebind-transient')
+      await s.host.refreshBootstrap()
+      s.host.attachIdentity(INSTALLATION)
+      observe(51_234)
+    } finally { gate.resolve() }
+    await s.host.refreshBootstrap()
+    await waitFor(() => claims.mock.calls.length === 2, 'the second submission')
+    expect(claims.mock.calls.map(([, target]) => target)).toEqual([50_000, 51_234])
+    await waitFor(() => frame(s).personal.confirmedEffectiveTokensToday === 51_234, 'the current claim')
+  })
+
+  it('rebind blocks a pending reconciliation from discarding new usage', async () => {
+    const { s, observe, held } = await setup()
+    observe(50_000)
+    await held.received
+    const repair = s.host.reconcileNow()
+    try {
+      s.host.attachIdentity('inst-rebind-during-repair')
+      await s.host.refreshBootstrap()
+      observe(51_234)
+    } finally { held.release() }
+    await repair
+    expect(frame(s).personal.effectiveTokensToday).toBe(1_234)
+    await waitFor(() => frame(s).personal.confirmedEffectiveTokensToday === 1_234, 'the new claim after repair')
+  })
+
+  it('rebind back to the first identity cannot revive its pending vote', async () => {
+    const { s, owner, initial, observe, held } = await setup()
+    const votes = vi.spyOn(s.client, 'vote')
+    observe(50_000)
+    const pending = s.host.vote({ caseId: initial.activeCase.id, voteType: 'up', requestId: 'req-rebind-back' })
+    await held.received
+    try {
+      s.host.attachIdentity('inst-rebind-transient')
+      await s.host.refreshBootstrap()
+      s.host.attachIdentity(owner)
+      observe(51_234)
+    } finally { held.release() }
+    await expect(pending).rejects.toMatchObject({ code: 'authority_changed' })
+    expect(votes).not.toHaveBeenCalled()
+    await waitFor(() => frame(s).personal.confirmedEffectiveTokensToday === 51_234, 'the original identity and new suffix')
   })
 
   it('isolates a late claim and a vote awaiting it when the installation changes', async () => {

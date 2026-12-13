@@ -74,10 +74,7 @@ describe('host half wiring', () => {
 })
 
 
-it('owns and disposes an online candidate while durable identity creation is pending', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'liangxiang-pending-mode-'))
-  let release!: () => void, identityStarted = false
-  const gate = new Promise<void>(resolve => { release = resolve })
+function delayedIdentityStorage(beforeIdentityWrite: () => Promise<void>) {
   const domains = new Map<string, Map<string, DshKvTable>>()
   const storageDomain: DshStorageDomainFacility = { async open(spec: DshDomainSpec) {
     let tables = domains.get(spec.name)
@@ -86,13 +83,58 @@ it('owns and disposes an online candidate while durable identity creation is pen
       for (const name of Object.keys(spec.tables)) {
         const rows = new Map<string, unknown>()
         tables.set(name, { get: key => rows.get(key), entries: () => rows.entries(),
-          put: async (key, value) => { if (name === 'identity') { identityStarted = true; await gate } rows.set(key, value) },
+          put: async (key, value) => { if (name === 'identity') await beforeIdentityWrite(); rows.set(key, value) },
           delete: async key => rows.delete(key) })
       }
       domains.set(spec.name, tables)
     }
     return { name: spec.name, table: name => tables!.get(name)!, close: async () => undefined }
   } }
+  return { storageDomain, domains }
+}
+
+it('rebinds the active fallback service when durable identity creation outlasts startup', async () => {
+  vi.useFakeTimers()
+  const gate = Promise.withResolvers<void>()
+  const started = Promise.withResolvers<void>()
+  const { storageDomain, domains } = delayedIdentityStorage(async () => { started.resolve(); await gate.promise })
+  const disposers: Array<() => void> = []
+  const ctx = { storageDomain,
+    effect: (callback: () => () => void) => { disposers.push(callback()) },
+    inject: (_deps: string[], callback: (scoped: unknown) => void) => callback(ctx) }
+  const dir = mkdtempSync(join(tmpdir(), 'liangxiang-identity-delay-'))
+  vi.stubEnv('LIANGXIANG_BACKEND_URL', 'http://127.0.0.1:1')
+  vi.stubEnv('LIANGXIANG_HOST_LOG', join(dir, 'host.log'))
+  const attach = vi.spyOn(BackendLiangService.prototype, 'attachCommunityIdentity')
+  const bootstrap = vi.spyOn(BackendLiangService.prototype, 'refreshBootstrap').mockResolvedValue()
+  try {
+    apply(ctx as unknown as DshHostContext)
+    await started.promise
+    await vi.advanceTimersByTimeAsync(5_100)
+    expect(attach).toHaveBeenCalledTimes(1)
+    const fallback = attach.mock.contexts[0] as BackendLiangService
+    gate.resolve()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(attach).toHaveBeenCalledTimes(2)
+    expect(attach.mock.contexts[1] === fallback).toBe(true)
+    expect(fallback.installation).toBe(attach.mock.calls[1]![0].installationId)
+    fallback.observeUsage('session', { uncachedInputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 0 },
+      { kind: 'live', firstLiveSeq: 0 }, 'deepseek-v4-pro')
+    expect([...domains.get('liangxiang')!.get('daily_usage')!.entries()][0]?.[1])
+      .toMatchObject({ usageOwner: fallback.installation, inputTokens: 100 })
+  } finally {
+    gate.resolve()
+    for (const close of disposers.reverse()) close()
+    attach.mockRestore(); bootstrap.mockRestore(); vi.unstubAllEnvs(); vi.useRealTimers()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+it('owns and disposes an online candidate while durable identity creation is pending', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'liangxiang-pending-mode-'))
+  let release!: () => void, identityStarted = false
+  const gate = new Promise<void>(resolve => { release = resolve })
+  const { storageDomain } = delayedIdentityStorage(async () => { identityStarted = true; await gate })
   const disposers: Array<() => void> = []
   let route: DshWebRoute | undefined
   const ctx = { storageDomain,

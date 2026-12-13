@@ -53,6 +53,52 @@ class MemoryFacility implements DshStorageDomainFacility {
 }
 
 describe('liangxiang storage', () => {
+  it('restores online usage only for its owner while keeping the shared replay cursor', async () => {
+    const facility = new MemoryFacility()
+    const store = await openLiangxiangPersistence(facility, () => undefined)
+    const first = await store.identity.resolve()
+    const date = '2026-10-12'
+    const row = { inputTokens: 50_000, outputTokens: 0, weightCarry: 0, observedAt: 1 }
+    const cursor = { inputHwm: 50_000, outputHwm: 0, settledOffset: 12, baselineOffset: 3 }
+    store.port.putWatermark('session', cursor)
+    const claim = { confirmed: 30_000, through: 45_000, ledgerBefore: 100_000 }
+    await store.port.saveClaim(date, { ...row, claim }, first.installationId)
+    const domain = facility.domains.get(LIANGXIANG_DOMAIN_NAME)!
+    const table = domain.table('daily_usage')
+    const schema = facility.specs.get(LIANGXIANG_DOMAIN_NAME)!.tables.daily_usage!.valueSchema
+    await table.put(date, schema.parse(table.get(date)))
+    await store.close()
+
+    const reopened = await openLiangxiangPersistence(facility, () => undefined)
+    expect((await reopened.port.load(first.installationId)).dailyUsage.get(date)).toEqual({ ...row, claim })
+    await domain.table('identity').delete('installation')
+    const next = await reopened.identity.resolve()
+    const restored = await reopened.port.load(next.installationId)
+    expect(restored.watermarks.get('session')).toEqual(cursor)
+    expect(restored.dailyUsage.size).toBe(0)
+    await reopened.close()
+  })
+
+  it('keeps legacy usage with an existing key but never assigns orphan rows to a new key', async () => {
+    const facility = new MemoryFacility()
+    const store = await openLiangxiangPersistence(facility, () => undefined)
+    const first = await store.identity.resolve()
+    const domain = facility.domains.get(LIANGXIANG_DOMAIN_NAME)!
+    const date = '2026-10-12'
+    const row = { inputTokens: 50_000, outputTokens: 0, weightCarry: 0, observedAt: 1 }
+    await domain.table('daily_usage').put(date, row)
+    expect((await store.port.load(first.installationId)).dailyUsage.get(date)).toEqual(row)
+    await domain.table('identity').put('installation', { installationId: first.installationId })
+    const next = await store.identity.resolve()
+    await store.close()
+    const reopened = await openLiangxiangPersistence(facility, () => undefined)
+    expect((await reopened.identity.resolve()).installationId).toBe(next.installationId)
+    expect((await reopened.port.load(next.installationId)).dailyUsage.size).toBe(0)
+    // The unfiltered legacy local-game migration must still see the old data.
+    expect((await reopened.port.load()).dailyUsage.get(date)).toEqual(row)
+    await reopened.close()
+  })
+
   it('preserves settled cursors and readable legacy rule metadata on reopen', async () => {
     const facility = new MemoryFacility()
     const handle = await openLiangxiangPersistence(facility, () => undefined)
@@ -60,7 +106,7 @@ describe('liangxiang storage', () => {
     const policy = parseIncenseWeightPolicy(DEFAULT_INCENSE_WEIGHT_POLICY)
     handle.port.putWeightPolicies?.([policy])
     handle.port.putWatermark('settled-session', { inputHwm: 50_000, outputHwm: 0, settledOffset: 12, baselineOffset: 3, sessionFormat: 4 })
-    handle.port.putDailyUsage('2026-10-12', { inputTokens: 50_000, outputTokens: 0, weightCarry: 0, observedAt: 1, weightPolicy: policy })
+    handle.port.putDailyUsage('2026-10-12', { inputTokens: 50_000, outputTokens: 0, weightCarry: 0, observedAt: 1, weightPolicy: policy }, null)
     await handle.close()
     const reopened = await openLiangxiangPersistence(facility, () => undefined)
     const rows = await reopened.port.load()

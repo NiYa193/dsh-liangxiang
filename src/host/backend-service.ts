@@ -71,6 +71,7 @@ interface PendingClaim {
   localThrough: number
   baselineBefore: number
   ledgerBefore: number
+  phase: 'preparing' | 'sent' | 'uncertain'
 }
 
 export interface BackendLiangServiceDeps {
@@ -96,6 +97,8 @@ export class BackendLiangService implements LiangHostService {
   private readonly identityRef: { current: CommunityKeypair | null }
 
   private installationId: string | null = null
+  // Even A → B → A must invalidate callbacks started under the first A.
+  private bindingGeneration = 0
   private readonly clock: Clock
   private serverOffset = 0
   private dayEndsAt = 0
@@ -126,7 +129,7 @@ export class BackendLiangService implements LiangHostService {
   private readonly listeners = new Set<() => void>()
 
   private claimTimer: ReturnType<typeof setTimeout> | null = null
-  private claimInFlight: Promise<void> | null = null
+  private claimInFlight: { installationId: string, done: Promise<void> } | null = null
   private pendingClaim: PendingClaim | null = null
   private deferredWalletVersion = 0
   private personalInFlight: Promise<void> | null = null
@@ -215,6 +218,8 @@ export class BackendLiangService implements LiangHostService {
   attachIdentity(installationId: string): void {
     if (this.installationId === installationId) return
     const replacingIdentity = this.installationId !== null
+    this.bindingGeneration++
+    this.bootstrapping = null
     this.stopCloudStream?.()
     this.stopCloudStream = null
     this.cloudStreamUnsupported = false
@@ -230,6 +235,7 @@ export class BackendLiangService implements LiangHostService {
     this.personalInFlight = null
     this.installationId = installationId
     if (replacingIdentity) {
+      this.usage.detachDailyTotals()
       this.bootstrap = null
       this.personal = null
       this.activeCase = null
@@ -359,7 +365,9 @@ export class BackendLiangService implements LiangHostService {
    * re-read the backend incense ledger so the panel cannot stay inflated.
    */
   async reconcileNow(): Promise<void> {
-    if (this.claimInFlight !== null) await this.claimInFlight
+    const current = this.bindingGuard()
+    if (this.claimInFlight !== null) await this.claimInFlight.done
+    if (!current()) return
     this.pendingClaim = null
     this.usage.discardDailyTotals()
     this.lastClaimSent = -1
@@ -385,9 +393,9 @@ export class BackendLiangService implements LiangHostService {
   /** An already-running bootstrap may have read the old case before the switch. */
   private async refreshChangedCase(date: string, caseId?: string): Promise<void> {
     if (this.bootstrapping !== null) {
-      const installationId = this.installationId
+      const current = this.bindingGuard()
       await this.bootstrapping
-      if (this.installationId !== installationId || (this.businessDate === date
+      if (!current() || (this.businessDate === date
         && (caseId === undefined || this.activeCase?.id === caseId))) return
     }
     await this.refreshBootstrap()
@@ -416,6 +424,7 @@ export class BackendLiangService implements LiangHostService {
 
   async vote(intent: WireVoteRequest): Promise<VoteOutcome> {
     const installationId = this.requireIdentity()
+    const current = this.bindingGuard()
     if (!this.authorityAvailable) {
       throw new BackendClientError('community authority is temporarily unavailable')
     }
@@ -424,7 +433,7 @@ export class BackendLiangService implements LiangHostService {
     // claim. The flush reports ledger + local suffix, not a restarted daily
     // total — repair reconciliation must not strand new tokens below the ratchet.
     await this.flushClaim()
-    if (this.disposed || this.installationId !== installationId) {
+    if (!current()) {
       throw new BackendClientError('identity changed before vote submission', 409, 'authority_changed')
     }
     const generation = this.caseGeneration
@@ -436,7 +445,7 @@ export class BackendLiangService implements LiangHostService {
         request_id: intent.requestId,
         ...(intent.count === undefined ? {} : { count: intent.count }),
       })
-      if (this.disposed || this.installationId !== installationId) {
+      if (!current()) {
         throw new BackendClientError('identity changed while the vote was in flight; outcome belongs to the original identity', 502, 'authority_changed_uncertain')
       }
     } catch (error) {
@@ -463,7 +472,7 @@ export class BackendLiangService implements LiangHostService {
         this.bump()
       }
     }
-    if (this.disposed || this.installationId !== installationId) {
+    if (!current()) {
       throw new BackendClientError('identity changed while refreshing the vote result', 502, 'authority_changed_uncertain')
     }
     return { result: toDomainVoteResult(response.result, intent.count ?? 1), state: this.getWireState() }
@@ -724,14 +733,20 @@ export class BackendLiangService implements LiangHostService {
     if (wallet !== undefined && this.marketState !== null) this.marketState = { ...this.marketState, wallet }
     if (wallet !== undefined && wallet.version >= this.deferredWalletVersion) this.deferredWalletVersion = 0
     const pending = this.pendingClaim
-    if (pending !== null && pending.installationId === this.installationId && pending.businessDate === personal.business_date) {
+    if (pending !== null && pending.phase !== 'preparing' && pending.installationId === this.installationId
+      && pending.businessDate === personal.business_date) {
       // This explicit claim watermark acknowledges exactly the local prefix
       // submitted. Tokens arriving while the request was in flight stay pending.
       const covered = Math.max(0, personal.claimed_effective_tokens - pending.ledgerBefore)
       this.displayBaseline = Math.max(this.displayBaseline, pending.baselineBefore
         + Math.min(covered, pending.localThrough - pending.baselineBefore))
-      if (personal.claimed_effective_tokens >= pending.target) {
-        this.lastClaimSent = Math.max(this.lastClaimSent, pending.target)
+      // The backend commits a single atomic range, possibly capped. When
+      // its reply was lost, treat a partial advance like restart recovery:
+      // retire the submitted range, never retry the rejected portion.
+      const partial = pending.phase === 'uncertain' && covered > 0 && personal.claimed_effective_tokens < pending.target
+      if (partial || personal.claimed_effective_tokens >= pending.target) {
+        this.displayBaseline = Math.max(this.displayBaseline, pending.localThrough)
+        this.lastClaimSent = Math.max(this.lastClaimSent, personal.claimed_effective_tokens)
         this.claimNotice = null
         this.pendingClaim = null
       }
@@ -785,18 +800,19 @@ export class BackendLiangService implements LiangHostService {
 
   private ensureCloudStream(): void {
     const id = this.installationId
+    const current = this.bindingGuard()
     const subscribe = this.client.subscribeEvents
     if (this.disposed || id === null || subscribe === undefined || this.stopCloudStream !== null || this.cloudStreamUnsupported) return
     this.stopCloudStream = subscribe(id, {
       onStatus: status => {
-        if (this.disposed || this.installationId !== id) return
+        if (!current()) return
         if (status === 'connecting') { this.cloudEpoch = null; this.cloudRevision = -1; this.cloudHasFrame = false }
         this.cloudConnected = status === 'connected'
         if (status === 'unsupported') this.cloudStreamUnsupported = true
       },
-      onActivity: () => { this.cloudLastActivity = Date.now() },
+      onActivity: () => { if (current()) this.cloudLastActivity = Date.now() },
       onEvent: event => {
-        if (!this.disposed && this.installationId === id) this.adoptCloudEvent(event)
+        if (current()) this.adoptCloudEvent(event)
       },
     })
   }
@@ -849,12 +865,19 @@ export class BackendLiangService implements LiangHostService {
     if (installationId === null || this.disposed) return
     if (this.bootstrapping !== null) return this.bootstrapping
     if (Date.now() < this.bootstrapBackoffUntil) return
+    const current = this.bindingGuard()
     const startup = options?.startup === true
     const readOptions = startup
       ? { timeoutMs: STARTUP_BOOTSTRAP_TIMEOUT_MS, retry: false }
       : undefined
     const run = (async (): Promise<void> => {
       try {
+        // Returning to A while its previous POST is still running must read
+        // the ledger after that request settles. B can bootstrap immediately.
+        if (this.bootstrap === null && this.claimInFlight?.installationId === installationId) {
+          await this.claimInFlight.done
+          if (!current()) return
+        }
         let startedAt = this.clock.now()
         let read = ++this.caseReadStarted
         let bootstrap: V1Bootstrap
@@ -862,12 +885,14 @@ export class BackendLiangService implements LiangHostService {
           bootstrap = await this.client.bootstrap(installationId, readOptions)
         } catch (error) {
           if (!(error instanceof BackendClientError) || error.code !== 'admission_required') throw error
+          if (!current()) return
           await this.enrollWithPublicTicket(installationId)
+          if (!current()) return
           startedAt = this.clock.now()
           read = ++this.caseReadStarted
           bootstrap = await this.client.bootstrap(installationId, readOptions)
         }
-        if (this.disposed || this.installationId !== installationId) return
+        if (!current()) return
         // Even the first read can straddle midnight. Bound a reply's age
         // by the request duration and check the backend timezone, before
         // aligning any provisional usage. Only a fresh read advances the day.
@@ -881,7 +906,7 @@ export class BackendLiangService implements LiangHostService {
           startedAt = this.clock.now()
           read = ++this.caseReadStarted
           bootstrap = await this.client.bootstrap(installationId, readOptions)
-          if (this.disposed || this.installationId !== installationId) return
+          if (!current()) return
         }
         this.adoptBootstrap(bootstrap, read)
         this.setAuthorityAvailable(true)
@@ -895,7 +920,7 @@ export class BackendLiangService implements LiangHostService {
         }
         this.ensureCloudStream()
       } catch (error) {
-        if (this.disposed || this.installationId !== installationId) return
+        if (!current()) return
         this.setAuthorityUnavailable(error)
         this.bootstrapBackoffMs = this.bootstrapBackoffMs === 0
           ? 1_000
@@ -903,8 +928,7 @@ export class BackendLiangService implements LiangHostService {
         this.bootstrapBackoffUntil = Date.now() + this.bootstrapBackoffMs
         this.reportFailure('bootstrap', error)
       } finally {
-        this.bootstrapping = null
-        if (!this.disposed && this.installationId !== installationId) void this.refreshBootstrap()
+        if (current()) this.bootstrapping = null
       }
     })()
     this.bootstrapping = run
@@ -1025,15 +1049,14 @@ export class BackendLiangService implements LiangHostService {
     this.businessDate = bootstrap.business_date
     const archiveMoved = bootstrap.archive_version > this.archiveVersion
     this.archiveVersion = Math.max(this.archiveVersion, bootstrap.archive_version)
+    // Snapshot the restored prefix before alignment folds fresh observations
+    // into it. A newly attached wallet may already have a large ledger.
+    if (previousDate !== this.businessDate) this.syncDisplayBaselineFromLedger()
     // Only the initial bucket predates the server clock. A delayed same-day
     // bootstrap must not move newly observed next-day work into yesterday.
     if (previousDate === '') this.usage.alignDailyBucket(this.businessDate,
       at => dates.businessDateOf(at + this.serverOffset))
     this.usage.setBusinessDates(dates, bootstrap.server_time)
-    // On a same-day refresh, a large server balance is not evidence that new
-    // post-repair local observations were included. Only an explicit pending
-    // claim watermark above may advance that local prefix.
-    if (previousDate !== this.businessDate) this.syncDisplayBaselineFromLedger()
     this.bump()
     if (archiveMoved && this.historyArchive !== null) void this.refreshHistory()
   }
@@ -1098,14 +1121,15 @@ export class BackendLiangService implements LiangHostService {
 
   private async submitClaim(): Promise<void> {
     const installationId = this.installationId
+    const current = this.bindingGuard()
     if (this.disposed || installationId === null) return
     // A claim is already running: wait for it, then re-evaluate below so the
     // newest local total is what actually gets submitted (old claimAgain tail).
     while (this.claimInFlight !== null) {
-      await this.claimInFlight
+      await this.claimInFlight.done
     }
     // The first bootstrap confirms both the day and the starting ledger.
-    if (this.disposed || this.installationId !== installationId || this.bootstrap === null) return
+    if (!current() || this.bootstrap === null) return
     const businessDate = this.businessDate
     const locallyObserved = this.usage.effectiveTokensFor(businessDate)
     const ledger = this.personal?.claimed_effective_tokens ?? 0
@@ -1118,14 +1142,14 @@ export class BackendLiangService implements LiangHostService {
     }
     if (pending === null && target <= this.lastClaimSent) return
     const attempt: PendingClaim = pending ?? { installationId, target, businessDate, localThrough: locallyObserved,
-      baselineBefore: this.displayBaseline, ledgerBefore: ledger }
+      baselineBefore: this.displayBaseline, ledgerBefore: ledger, phase: 'preparing' }
     this.pendingClaim = attempt
     const run = this.claimOnce(attempt)
-    this.claimInFlight = run
+    this.claimInFlight = { installationId, done: run }
     try {
       await run
     } finally {
-      if (this.claimInFlight === run) this.claimInFlight = null
+      if (this.claimInFlight?.done === run) this.claimInFlight = null
       if (!this.disposed && this.pendingClaim === null && this.deferredWalletVersion > (this.personal?.wallet?.version ?? 0)) {
         void this.refreshPersonal()
       }
@@ -1135,9 +1159,24 @@ export class BackendLiangService implements LiangHostService {
   }
 
   private async claimOnce(attempt: PendingClaim): Promise<void> {
-    const { installationId, target, businessDate } = attempt
+    const { installationId, businessDate } = attempt
     const generation = this.caseGeneration
     try {
+      // A concurrent refresh cannot acknowledge a POST that is still being
+      // prepared. Anchor its exact prefix against the latest known ledger.
+      while (attempt.phase === 'preparing') {
+        const ledger = this.personal?.claimed_effective_tokens ?? 0
+        attempt.ledgerBefore = ledger
+        attempt.target = claimableEffectiveTokens(this.personal, attempt.localThrough, attempt.baselineBefore)
+        const before = Math.max(0, ledger - (this.personal?.starter_tokens ?? 0))
+        const saving = this.usage.checkpoint(businessDate, attempt.baselineBefore, attempt.localThrough, before)
+        if (!saving) break
+        await saving
+        if (this.disposed || this.pendingClaim !== attempt) return
+        if (ledger === this.personal?.claimed_effective_tokens) break
+      }
+      const target = attempt.target
+      attempt.phase = 'sent'
       const response = await this.client.submitClaim(installationId, target, businessDate)
       if (this.disposed || this.installationId !== installationId || this.pendingClaim !== attempt) return
       const sameDay = response.business_date === businessDate && response.authoritative_personal_state.business_date === businessDate
@@ -1174,32 +1213,43 @@ export class BackendLiangService implements LiangHostService {
           this.pendingClaim = null
         }
       }
+      if (capped) {
+        // The rejected part is terminal. Never replay it on the next startup.
+        const saving = this.usage.checkpoint(businessDate, this.displayBaseline)
+        if (saving) {
+          await saving
+          if (this.disposed || generation !== this.caseGeneration) return
+        }
+      }
       this.claimNotice = response.claim_notice ?? null
       if (sameCase) this.setAuthorityAvailable(true)
       this.bump()
     } catch (error) {
       if (this.disposed || this.installationId !== installationId || this.pendingClaim !== attempt) return
+      if (attempt.phase === 'sent') attempt.phase = 'uncertain'
       if (generation === this.caseGeneration) this.setAuthorityUnavailable(error)
       this.reportFailure('token-claim', error)
       // A failed HTTP response is not proof that the server did not commit.
       // Reconcile through an authenticated watermark before adopting SSE money
-      // or deciding which exact cumulative claim is safe to retry.
-      await this.refreshPersonal()
+      // or deciding which exact cumulative claim is safe to retry. A read
+      // already in flight could have been taken before this POST committed.
+      if (this.personalInFlight !== null) await this.personalInFlight
+      if (!this.disposed && this.pendingClaim === attempt) await this.refreshPersonal()
     }
   }
 
-  /**
-   * How much of the local daily total is already inside the server ledger:
-   * the smaller of the two. A ledger ahead of local (reconcile, or another
-   * host claiming on the same installation) means the whole local total is
-   * already represented and must never be re-added on top of the ledger.
-   */
+  /** The first ledger can cover at most the restored local prefix. Later
+   * same-day refreshes advance it only via an explicit pending claim. */
   private syncDisplayBaselineFromLedger(): void {
-    const locallyObserved = this.usage.effectiveTokensFor(this.businessDate)
     const claimed = this.personal?.claimed_effective_tokens ?? 0
     // The welcome credit is not proof that local usage was already claimed.
     const claimedUsage = Math.max(0, claimed - (this.personal?.starter_tokens ?? 0))
-    this.displayBaseline = Math.min(claimedUsage, locallyObserved)
+    this.displayBaseline = this.usage.initialBaseline(this.businessDate, claimedUsage)
+  }
+
+  private bindingGuard(): () => boolean {
+    const binding = this.bindingGeneration
+    return () => !this.disposed && binding === this.bindingGeneration
   }
 
   private requireIdentity(): string {
@@ -1212,6 +1262,7 @@ export class BackendLiangService implements LiangHostService {
 
   /** First install: fetch a public short-lived ticket, claim it, then retry bootstrap. */
   private async enrollWithPublicTicket(installationId: string): Promise<void> {
+    const current = this.bindingGuard()
     const identity = this.identityRef.current
     if (identity === null || identity.deviceFingerprint === null) {
       throw new BackendClientError(
@@ -1228,6 +1279,7 @@ export class BackendLiangService implements LiangHostService {
     // nor turns a transient five/twenty-ticket race into false "no inventory".
     for (let refresh = 0; refresh < 3; refresh += 1) {
       const available = await this.client.admissionTickets()
+      if (!current()) return
       if (available.tickets.length === 0 || available.available_claims === 0) {
         if (refresh === 0) {
           throw new BackendClientError('暂无可用入梁券', 503, 'admission_ticket_exhausted')
@@ -1245,6 +1297,7 @@ export class BackendLiangService implements LiangHostService {
           )
           return
         } catch (error) {
+          if (!current()) return
           lastError = error
           // A reinstalled profile can present a fresh key on hardware whose
           // fingerprint still belongs to the retired installation. That is a
