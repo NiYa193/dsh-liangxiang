@@ -8,6 +8,7 @@ import { OversizedBodyError, readBoundedBody } from '../shared/node-http-body.ts
  *
  *   GET  /v1/bootstrap       policy + active case + personal state + snapshot
  *   POST /v1/token-claims    record the host's (unverifiable) Token claim
+ *   POST /v1/usage-attempts  deduplicate signed per-attempt observations
  *   POST /v1/votes           the vote transaction
  *   GET  /v1/snapshot        the published global snapshot
  *   GET  /v1/history         immutable 梁祠 archive (full or version delta)
@@ -48,12 +49,14 @@ import {
   parseInstallationId,
   parseV1AdmissionClaimRequest,
   parseV1TokenClaimRequest,
+  parseV1UsageAttemptClaim,
   parseV1VoteRequest,
   type V1PersonalState,
   type V1ErrorBody,
   type V1ErrorCode,
 } from '../shared/backend-v1.ts'
 import { authenticateCommunityRequest, CommunityAuthError } from './community-auth.ts'
+import { UsageAttemptConflict } from './usage-attempts.ts'
 import { IdentityRateLimiter, type IdentityRateKind } from './identity-rate-limit.ts'
 import { AdmissionRateLimiter } from './admission-rate-limit.ts'
 import { DEFAULT_VOTE_RATE_LIMIT_MAX_KEYS, VoteRateLimiter } from './vote-rate-limit.ts'
@@ -61,6 +64,8 @@ import type { LiangxiangBackendService } from './service.ts'
 import type { BackendStore } from './store.ts'
 
 const MAX_BODY_BYTES = 4096
+// A compact 64-item claim with 16-digit counts is just under 8 KiB.
+const MAX_USAGE_BODY_BYTES = 8192
 const EXPECTED_EVENT_SAMPLE_MS = 60_000
 export interface BackendHttpOptions {
   theater?: Pick<import('./theater.ts').TheaterBoxOffice, 'community' | 'state' | 'order' | 'broadcast' | 'forClient'>
@@ -188,6 +193,8 @@ export function createBackendHttpApi(options: BackendHttpOptions): BackendHttpAp
       voteLimiter.peek(installation, now, store.lastAcceptedVoteAt(installation)))
   }
   const marketLimiter = new VoteRateLimiter(60, voteRateLimitMaxKeys)
+  // Separate work budget. No effect on votes, market actions or their receipts.
+  const usageLimiter = new VoteRateLimiter(500, DEFAULT_VOTE_RATE_LIMIT_MAX_KEYS)
   const identityLimiter = new IdentityRateLimiter()
   const publicReadLimiter = new VoteRateLimiter(120, 4096)
   const admissionLimiter = new AdmissionRateLimiter(options.admissionClaimRateLimitPerMinute ?? 120)
@@ -439,6 +446,7 @@ export function createBackendHttpApi(options: BackendHttpOptions): BackendHttpAp
       [`${BACKEND_API_PREFIX}/history`]: 'GET',
       [`${BACKEND_API_PREFIX}/me/daily-state`]: 'GET',
       [`${BACKEND_API_PREFIX}/token-claims`]: 'POST',
+      [`${BACKEND_API_PREFIX}/usage-attempts`]: 'POST',
       [`${BACKEND_API_PREFIX}/votes`]: 'POST',
       [`${BACKEND_API_PREFIX}/identity/rekey`]: 'POST',
       [`${BACKEND_API_PREFIX}/identity/revoke`]: 'POST',
@@ -520,12 +528,13 @@ export function createBackendHttpApi(options: BackendHttpOptions): BackendHttpAp
 
     let rawBody = ''
     if (method === 'POST') {
+      const maxBytes = path === `${BACKEND_API_PREFIX}/usage-attempts` ? MAX_USAGE_BODY_BYTES : MAX_BODY_BYTES
       try {
-        rawBody = await readBoundedBody(req, MAX_BODY_BYTES)
+        rawBody = await readBoundedBody(req, maxBytes)
       } catch (error) {
         if (error instanceof OversizedBodyError) {
           res.setHeader('connection', 'close')
-          writeError(res, 413, 'invalid_request', `request body exceeds ${MAX_BODY_BYTES} bytes`)
+          writeError(res, 413, 'invalid_request', `request body exceeds ${maxBytes} bytes`)
           return
         }
         writeError(res, 400, 'invalid_request', 'invalid request')
@@ -711,7 +720,7 @@ export function createBackendHttpApi(options: BackendHttpOptions): BackendHttpAp
       return
     }
     if ((path === `${BACKEND_API_PREFIX}/events` || path.startsWith(`${BACKEND_API_PREFIX}/market/`)
-      || path === `${BACKEND_API_PREFIX}/market`)
+      || path === `${BACKEND_API_PREFIX}/market` || path === `${BACKEND_API_PREFIX}/usage-attempts`)
       && headerValue(req, WALLET_CAPABILITY_HEADER) !== WALLET_CAPABILITY_VERSION) {
       writeValidationError(res, new LegacyWalletUpgradeRequiredError())
       return
@@ -829,6 +838,26 @@ export function createBackendHttpApi(options: BackendHttpOptions): BackendHttpAp
       return
     }
 
+    if (path === `${BACKEND_API_PREFIX}/usage-attempts`) {
+      try {
+        if (url.search !== '') throw new WireError('usage', 'usage claims do not accept query parameters')
+        const claim = parseV1UsageAttemptClaim(body)
+        const budget = usageLimiter.consume(installationId, Math.max(1, claim.attempts.length), Date.now())
+        if (!budget.allowed) {
+          res.setHeader('Retry-After', Math.max(1, Math.ceil(budget.retryAfterMs / 1000)))
+          writeError(res, 429, 'identity_rate_limited', 'usage queue busy; retry later')
+          return
+        }
+        const response = service.applyUsageAttempts(installationId, claim)
+        attachVoteBudget(response.authoritative_personal_state, installationId)
+        writeJson(res, 200, response)
+      } catch (error) {
+        if (error instanceof UsageAttemptConflict) writeError(res, 409, 'idempotency_conflict', error.message)
+        else writeValidationError(res, error)
+      }
+      return
+    }
+
     if (path === `${BACKEND_API_PREFIX}/token-claims`) {
       try {
         const claim = parseV1TokenClaimRequest(body)
@@ -853,6 +882,11 @@ export function createBackendHttpApi(options: BackendHttpOptions): BackendHttpAp
               'claim_wrong_date',
               `[liangxiang-backend] claim ignored wrong_date ${who(req, installationId)} `
               + `requested_date=${claim.claim_business_date} have_date=${response.business_date}`,
+            )
+          } else if (prior?.attempts_enabled) {
+            expectedEvents.record(
+              'claim_attempts_enabled',
+              `[liangxiang-backend] cumulative claim ignored after attempt activation ${who(req, installationId)}`,
             )
           } else {
             expectedEvents.record(
@@ -960,6 +994,7 @@ export function createBackendHttpApi(options: BackendHttpOptions): BackendHttpAp
       for (const stream of streams) closeStream(stream)
       voteLimiter.reset()
       marketLimiter.reset()
+      usageLimiter.reset()
       identityLimiter.reset()
       publicReadLimiter.reset()
       admissionLimiter.reset()

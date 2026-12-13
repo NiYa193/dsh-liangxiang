@@ -11,7 +11,7 @@
   - 未登记安装先从公开列表取得短期入梁券，再签名认领；登记后不再需要券或共享口令。
   - 首次登记只走短期、限量入梁券；旧共享口令兼容通道已经删除。
   - `LIANGXIANG_ALLOW_UNSIGNED=1` 才接受旧的「只有 installation 头」请求，仅供 localhost smoke。
-- 请求体上限 4KB，超限回 **413**（`invalid_request`）并带 `connection: close`——刻意不掐 socket：被掐断的连接与网络故障无法区分，会让投票方在「已拒绝」和「结果未知」之间猜，从而错误重试。
+- 逐笔申报的请求体上限为 8 KiB，其余请求为 4 KiB，超限回 **413**（`invalid_request`）并带 `connection: close`——刻意不掐 socket：被掐断的连接与网络故障无法区分，会让投票方在「已拒绝」和「结果未知」之间猜，从而错误重试。
 - 请求日志只含 method/path/status/installation 前 8 字符，绝不含 prompt/回复/路径/密钥。
 - 时间戳统一 epoch ms；业务日 `YYYY-MM-DD`。
 
@@ -85,7 +85,17 @@
 - `total == 0` ⇒ `up_ratio/down_ratio` 必须为 `null`（禁止假的 50/50）；
 - `liangzi_state` 必须等于用同一行计数派生的状态 —— 这就是“比例与状态同版本”跨进程的执行方式。
 
+## POST /v1/usage-attempts
+
+新 Host 根据 bootstrap 的可选字段 `usage_protocol` 协商。值为 `attempts-v1` 时使用此接口。`cumulative-only` 或省略时使用累计接口。请求需要已登记的安装签名和累计钱包能力。请求体含 `claim_business_date` 和最多 64 项的 `attempts` 数组。每项仅有 64 位小写十六进制 `attempt_id` 与正安全整数 `half_tokens`。空数组不占用当日协议。
+
+返回个人状态、`attempt_status` 和 `attempt_ids`。成功时为 `accepted`，按原顺序回显全部编号，重试也能取得确认。同一安装身份下编号相同却金额或日期不同返回 409，整批回滚。当天已有旧版累计增长返回 `legacy`，非当前业务日返回 `wrong_date`，两者均返回空编号列表。事务同时写入回执、用量、折算余数和钱包。
+
+逐笔申报按安装身份单独限流，每分钟补充 500 项，单次空请求占一项，进程内最多保留 4,096 个活跃键。超限返回 429 与 `Retry-After`，不消耗投票额度。回执按不同请求持续增长，含当日额度已满的有效请求。容量评估应计入去重主键、业务日、数量与 SQLite 开销，不能只根据实际凝香量估算。
+
 ## POST /v1/token-claims
+
+当天已有逐笔回执时，旧版累计请求返回当前个人状态和 `claim_applied: false`。未计入的旧端请求依赖新版在同一目录补读。详见[兼容边界](COMPATIBILITY.md#同机双端凝香)。
 
 ```jsonc
 // 请求

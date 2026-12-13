@@ -16,7 +16,7 @@ import type { BackendStore, CaseRow, IncenseRow, StatsRow } from './store.ts'
 import type { StudioFunds, StudioMovement } from './studio-funds.ts'
 import { BackendConfigError } from './config.ts'
 
-interface WalletRow { installation_id: string, available: number, frozen: number, token_remainder: number, token_per_incense: number, version: number, cumulative_since: number | null, daily_business_date: string }
+interface WalletRow { installation_id: string, available: number, frozen: number, token_remainder: number, usage_half_token: number, token_per_incense: number, version: number, cumulative_since: number | null, daily_business_date: string }
 interface CursorRow { claimed_tokens: number, minted_incense: number }
 interface MarketRow { id: string, case_id: string, business_date: string, timezone: string, opens_at: number, closes_at: number, status: DailyMarket['status'], close_point: string | null, created_at: number, settled_at: number | null, version: number, rule_version: string }
 interface BatchRow { market_id: string, batch: MarketBatchId, opens_at: number, locks_at: number, reference_at: number, status: MarketBatch['status'], reference_point: string | null, result: MarketResult | null }
@@ -82,7 +82,7 @@ export class MarketLedger {
       // Never erase an unexpected reservation. Old protocols cannot create
       // one; migrated candidate wallets were marked cumulative by schema 15.
       if (row.frozen !== 0) throw new Error('daily wallet has frozen assets; explicit repair required')
-      this.prepare(`UPDATE incense_wallet SET available=0,token_remainder=0,
+      this.prepare(`UPDATE incense_wallet SET available=0,token_remainder=0,usage_half_token=0,
         daily_business_date=?,version=version+1,updated_at=? WHERE installation_id=?`)
         .run(date, now, row.installation_id)
       if (row.available > 0) this.entry(row.installation_id, `expire:${row.daily_business_date}`,
@@ -125,13 +125,33 @@ export class MarketLedger {
       mint_remaining: Math.max(0, DAILY_MINT_LIMIT - totals.minted) }
   }
 
-  syncClaim(row: IncenseRow, now: number, kind = 'incense'): void {
+  /** Whole Tokens follow the existing mint path. Only the wallet owns the
+   * extra half, including over restart, rollover and same-day case changes. */
+  creditAttemptTokens(row: IncenseRow, fresh: bigint, ceiling: number, now: number): { capped: boolean } {
+    const wallet = this.walletRow(row.installation_id)!
+    // Up to 64 individually safe counts can exceed Number's exact range.
+    const halfLimit = BigInt(ceiling) * 2n
+    const capped = ceiling > 0 && fresh > halfLimit
+    const half = (capped ? halfLimit : fresh) + BigInt(wallet.usage_half_token)
+    const delta = Number(half / 2n)
+    const claimed = row.claimed_effective_tokens + delta
+    if (!Number.isSafeInteger(claimed) || !Number.isSafeInteger(wallet.token_remainder + delta)) {
+      throw new WireError('usage', 'Token amount exceeds safe integer range')
+    }
+    if (delta > 0 && !this.store.raiseClaim(row.installation_id, row.business_date, claimed, now)) {
+      throw new Error('usage claim changed during settlement')
+    }
+    this.syncClaim({ ...row, claimed_effective_tokens: claimed }, now, 'incense', Number(half % 2n))
+    return { capped }
+  }
+
+  syncClaim(row: IncenseRow, now: number, kind = 'incense', nextHalf?: number): void {
     const wallet = this.ensureWallet(row.installation_id, row.business_date, row.token_per_incense, now)
     this.prepare(`INSERT OR IGNORE INTO incense_wallet_cursor
       (installation_id,business_date,claimed_tokens,minted_incense) VALUES (?,?,0,0)`).run(row.installation_id, row.business_date)
     const cursor = this.cursor(row.installation_id, row.business_date)!
     const delta = row.claimed_effective_tokens - cursor.claimed_tokens
-    if (delta <= 0) return
+    if (delta < 0 || (delta === 0 && nextHalf === undefined)) return
     // A changed threshold must not reinterpret an existing fractional credit.
     if (wallet.token_per_incense !== row.token_per_incense) throw new Error('wallet token threshold changed without migration')
     const total = wallet.token_remainder + delta
@@ -140,8 +160,10 @@ export class MarketLedger {
     const minted = Math.min(room, Math.floor(total / wallet.token_per_incense))
     // A cap consumes the whole observed prefix. Never carry discarded over-quota Tokens into tomorrow.
     const remainder = room === 0 ? wallet.token_remainder : minted === room ? 0 : total % wallet.token_per_incense
-    const credited = this.prepare(`UPDATE incense_wallet SET available=available+?, token_remainder=?, version=version+1,updated_at=?
-      WHERE installation_id=? AND available+frozen+?<=9007199254740991`).run(minted, remainder, now, row.installation_id, minted)
+    const half = room === 0 ? wallet.usage_half_token : minted === room ? 0 : nextHalf ?? wallet.usage_half_token
+    const credited = this.prepare(`UPDATE incense_wallet SET available=available+?, token_remainder=?, usage_half_token=?,
+      version=version+1,updated_at=? WHERE installation_id=? AND available+frozen+?<=9007199254740991`)
+      .run(minted, remainder, half, now, row.installation_id, minted)
     if (Number(credited.changes) !== 1) throw new WireError('claim', 'wallet capacity exceeded')
     this.prepare(`UPDATE incense_wallet_cursor SET claimed_tokens=?,minted_incense=minted_incense+?
       WHERE installation_id=? AND business_date=?`).run(row.claimed_effective_tokens, minted, row.installation_id, row.business_date)

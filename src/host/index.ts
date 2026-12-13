@@ -47,7 +47,10 @@ import { DayEndService } from './day-end-service.ts'
 import { startSnapshotCadence } from './snapshot-cadence.ts'
 import { createLiangxiangApi } from './routes.ts'
 import { createBarsRecorder } from './bars.ts'
-import { createHostFileLog } from './file-log.ts'
+import { isSettledUsageBatch } from '../compat/dsh/settled-usage.ts'
+import type { DshSessionPersistence } from '../compat/dsh/durable-usage.ts'
+import { UsageJournal, usageHome, withIdentityLock } from './usage-journal.ts'
+import { createHostFileLog, isDesktopHost } from './file-log.ts'
 import { ensureProfileTracksLatest } from './profile-npm-float.ts'
 
 export const name = HOST_PLUGIN_NAME
@@ -59,7 +62,11 @@ const READINESS_FALLBACK_MS = 5_000
  * @param ctx - host root context.
  */
 export function apply(ctx: DshHostContext): void {
+  const started = systemClock.now()
+  const home = usageHome()
   const hostLog = createHostFileLog()
+  let journal: UsageJournal | null = null
+  let durable: DshSessionPersistence | undefined
   const warn = (message: string): void => {
     hostLog.warn(message)
   }
@@ -103,6 +110,7 @@ export function apply(ctx: DshHostContext): void {
       clock: systemClock,
       warn,
       identityRef,
+      requireJournal: true,
     })
   }
   const slot = new DayEndService(local, systemClock, () => modeTransitioning, warn)
@@ -145,11 +153,19 @@ export function apply(ctx: DshHostContext): void {
     pendingObservations.push({ sessionId, value, origin, modelId })
   }
 
+  const observe: typeof service.observeUsage = (session, value, origin, model) => {
+    // Offline work must never re-enter the online outbox through recovery.
+    if (slot.current === local && journal && isSettledUsageBatch(value)) {
+      value = journal.offlineBatch(session, value)
+    }
+    service.observeUsage(session, value, origin, model)
+  }
+
   const flushPendingObservations = (): void => {
     const pending = pendingObservations.splice(0)
     for (const observation of pending) {
       try {
-        service.observeUsage(observation.sessionId, observation.value, observation.origin, observation.modelId)
+        observe(observation.sessionId, observation.value, observation.origin, observation.modelId)
       } catch {
         warn('[dsh-liangxiang] invalid queued usage observation skipped')
       }
@@ -169,6 +185,12 @@ export function apply(ctx: DshHostContext): void {
       deleteDailyUsage: core.port.deleteDailyUsage,
     })
     candidate.setAccountingAvailable(accountingAvailable)
+  }
+
+  const activate = (candidate: BackendLiangService, since: number): void => {
+    if (!journal) throw new Error('usage journal unavailable')
+    candidate.coordinateUsage(journal, since)
+    candidate.followDurableUsage(durable)
   }
 
   const waitForModeStorage = async (): Promise<LiangxiangPersistenceHandle> => {
@@ -206,6 +228,7 @@ export function apply(ctx: DshHostContext): void {
       return
     }
 
+    const changeStarted = systemClock.now()
     modeTransitioning = true
     try {
       // This same-domain settings write is also a durability barrier for all
@@ -224,6 +247,7 @@ export function apply(ctx: DshHostContext): void {
         await core.settings.setAuthorityPreference('local')
         const previousOnline = online
         online = null
+        journal?.offline()
         selectedPreference = 'local'
         slot.use(local, false)
         previousOnline?.dispose()
@@ -245,6 +269,7 @@ export function apply(ctx: DshHostContext): void {
         await core.settings.setAuthorityPreference('online')
         assertActive()
         const previousOnline = online
+        activate(candidate, changeStarted)
         online = candidate
         selectedPreference = 'online'
         slot.use(candidate, false)
@@ -273,6 +298,8 @@ export function apply(ctx: DshHostContext): void {
     const active = slot.current
     service.dispose?.()
     if (online !== null && online !== active) online.dispose()
+    journal?.close()
+    journal = null
   }, 'liangxiang: service lifecycle')
 
   // Bounded readiness fallback: if no storage domain hydrates us in time, run
@@ -293,8 +320,12 @@ export function apply(ctx: DshHostContext): void {
         slot.use(candidate, false)
         candidate.markReadyMemoryOnly('storage domain did not attach within the startup window')
       }
-      modeInitialized = true
-      flushPendingObservations()
+      // A temporary online identity must not consume early observations.
+      // Keep the queue until the durable key arrives.
+      if (selectedPreference === 'local') {
+        modeInitialized = true
+        flushPendingObservations()
+      }
     }, READINESS_FALLBACK_MS)
     return () => clearTimeout(timer)
   }, 'liangxiang: readiness fallback')
@@ -352,13 +383,25 @@ export function apply(ctx: DshHostContext): void {
       let openedCore: LiangxiangPersistenceHandle | null = null
       let openedLocal: LiangxiangLocalPersistenceHandle | null = null
       let openingLocal: Promise<LiangxiangLocalPersistenceHandle> | null = null
-      openLiangxiangPersistence(storageDomain, warn)
+      withIdentityLock(home, async () => {
+        const core = await openLiangxiangPersistence(storageDomain, warn)
+        try {
+          if (!disposed && (core.settings.getAuthorityPreference() ?? defaultAuthorityPreference) === 'online') {
+            await core.identity.resolve()
+          }
+          return core
+        } catch (error) {
+          await core.close()
+          throw error
+        }
+      })
         .then(async (core) => {
           if (disposed) {
             await core.close()
             return
           }
           openedCore = core
+          journal ??= new UsageJournal(home, isDesktopHost(), systemClock)
           coreHandle = core
           slot.attachDayEndPersistence(core.settings)
           const openLocal = (): Promise<LiangxiangLocalPersistenceHandle> => {
@@ -389,14 +432,16 @@ export function apply(ctx: DshHostContext): void {
             slot.use(candidate, false)
             if (previousOnline !== null && previousOnline !== candidate) previousOnline.dispose()
             await hydrateOnline(candidate, core)
+            activate(candidate, started)
             // Do not await 天庭. A 3s first attempt runs in the background;
             // failure keeps online selected and locked, and the cadence retries.
             void candidate.refreshBootstrap({ startup: true })
           } else {
             const localPersistence = await openLocal()
             assertActive()
-        await local.attachPersistence(localPersistence.port)
-        assertActive()
+            journal.offline()
+            await local.attachPersistence(localPersistence.port)
+            assertActive()
             const previousOnline = online
             online = null
             slot.use(local, false)
@@ -414,8 +459,9 @@ export function apply(ctx: DshHostContext): void {
             + ' — changes require an explicit user/config choice; network failure never switches mode',
           )
         })
-        .catch((error: unknown) => {
-          warn(`[${PLUGIN_PACKAGE_NAME}] persistence unavailable: ${error instanceof Error ? error.message : String(error)}`)
+        .catch(() => {
+          // Filesystem errors can contain the absolute DSH home path.
+          warn(`[${PLUGIN_PACKAGE_NAME}] persistence unavailable`)
           if (!modeInitialized) {
             selectedPreference = defaultAuthorityPreference
             if (selectedPreference === 'local') {
@@ -441,12 +487,25 @@ export function apply(ctx: DshHostContext): void {
         openedLocal = null
         openedCore = null
         for (const handle of handles) {
-          handle.close().catch((error: unknown) => {
-            warn(`[${PLUGIN_PACKAGE_NAME}] domain close failed: ${error instanceof Error ? error.message : String(error)}`)
+          handle.close().catch(() => {
+            warn(`[${PLUGIN_PACKAGE_NAME}] domain close failed`)
           })
         }
       }
     }, 'liangxiang: persistence')
+  })
+
+  ctx.inject(['sessionPersistence'], (scoped: DshHostContext) => {
+    const { sessionPersistence } = resolveDshHostServices(scoped)
+    if (!sessionPersistence) return
+    scoped.effect(() => {
+      durable = sessionPersistence
+      online?.followDurableUsage(durable)
+      return () => {
+        durable = undefined
+        online?.followDurableUsage(undefined)
+      }
+    }, 'liangxiang: durable usage recovery')
   })
 
   ctx.inject(['sessionProjections', 'sessions'], (scoped: DshHostContext) => {
@@ -461,7 +520,7 @@ export function apply(ctx: DshHostContext): void {
           queueObservation(sessionId, value, origin, modelId)
           return
         }
-        service.observeUsage(sessionId, value, origin, modelId)
+        observe(sessionId, value, origin, modelId)
       }, scoped as unknown as DshSessionEventSource, warn)
       return () => {
         disposeFeed()

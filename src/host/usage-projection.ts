@@ -3,14 +3,13 @@ import { mergeDailyUsage } from './usage-ledger.ts'
  * Local request-settlement ledger. Real DSH feeds finalized per-attempt
  * provider usage; the cumulative entry remains for isolated legacy/dev tests.
  *
- * This is LOCAL OBSERVATION, never authority. In the online path its only job
- * is to produce the daily figure the host submits as a CLAIM; the backend
- * decides what that claim is worth (which, under A3, is "unverifiable but
- * recorded" — docs/052).
+ * LOCAL OBSERVATION only. The shared journal owns delivery for real Hosts.
+ * This projection maintains DSH cursors, legacy upgrade state and diagnostics.
+ * The backend applies all credits under the A3 soft-trust model.
  */
 import { isDshTokenUsageBuckets, normalizeDshTokenUsage } from '../compat/dsh/token-usage.ts'
 import type { UsageObservationOrigin } from '../compat/dsh/usage-observer.ts'
-import { isSettledUsageBatch } from '../compat/dsh/settled-usage.ts'
+import { isSettledUsageBatch, type SettledUsageBatch } from '../compat/dsh/settled-usage.ts'
 import { computeEffectiveTokens, DEFAULT_INCENSE_WEIGHT_POLICY, INCENSE_WEIGHT_SCALE, type IncenseWeightPolicy } from '../domain/index.ts'
 import type { BusinessDateProvider, Clock } from '../shared/business-date.ts'
 import {
@@ -52,6 +51,14 @@ export class UsageProjection {
   private sink: UsageProjectionSink | null = null
   // The first clock read can straddle either the local or server midnight.
   private readonly provisional = new Map<string, { base: DailyUsageRecord, rows: DailyUsageRecord[] }>()
+
+  baselineFor(session: string, batch: SettledUsageBatch): number {
+    const previous = this.watermarks.get(session)
+    if (!previous || (batch.sessionFormat !== undefined && (previous.sessionFormat ?? 0) !== batch.sessionFormat)) {
+      return batch.throughOffset
+    }
+    return previous.baselineOffset ?? batch.throughOffset
+  }
 
   retentionFootprint(): { sessionCursors: number, dailyRows: number } {
     return { sessionCursors: this.watermarks.size, dailyRows: this.daily.size }
@@ -115,6 +122,7 @@ export class UsageProjection {
     origin: UsageObservationOrigin,
     modelId?: string | null,
     bucketDate?: string,
+    journaled = false,
   ): boolean {
     if (isSettledUsageBatch(value)) {
       const date = bucketDate || this.localBusinessDate()
@@ -128,12 +136,15 @@ export class UsageProjection {
       const settled = creditSettledUsageBatch(
         previous, day, batch, origin, date,
         instant => this.dates.businessDateOf(instant),
-        bucketDate === undefined ? row => this.rememberProvisional(date, row) : undefined,
+        bucketDate === undefined && !journaled ? row => this.rememberProvisional(date, row) : undefined,
       )
       this.watermarks.set(sessionId, settled.watermark)
       this.sink?.putWatermark(sessionId, settled.watermark)
       if (settled.record === day) return false
-      this.saveObservation(date, settled.record)
+      // Do not produce a second recoverable claim in the old JSON file.
+      // The journal commits attempt IDs before this diagnostic projection.
+      if (journaled) this.daily.set(date, settled.record)
+      else this.saveObservation(date, settled.record)
       return true
     }
     if (!isDshTokenUsageBuckets(value)) {
@@ -273,13 +284,7 @@ export class UsageProjection {
    * unrelated existing balance cannot acknowledge unsent observations. */
   initialBaseline(date: string, claimedUsage: number): number {
     const row = this.daily.get(date)
-    if (!row) return 0
-    if (!row.claim) return Math.min(claimedUsage, computeEffectiveTokens(row))
-    const { confirmed, through, ledgerBefore } = row.claim
-    // Legacy rows lack an anchored submission. New rows record one atomic
-    // request. Any partial advance can be a terminal cap with a lost reply.
-    if (ledgerBefore === null) return Math.min(through, claimedUsage)
-    return claimedUsage > ledgerBefore ? through : confirmed
+    return restoredClaimBaseline(row, claimedUsage)
   }
 
   /** Save the pending range before dispatch so recovery can compare it with
@@ -315,4 +320,14 @@ export class UsageProjection {
       outputTokens: record.outputTokens,
     })
   }
+}
+
+export function restoredClaimBaseline(row: OnlineDailyUsage | undefined, claimedUsage: number): number {
+  if (!row) return 0
+  if (!row.claim) return Math.min(claimedUsage, computeEffectiveTokens(row))
+  const { confirmed, through, ledgerBefore } = row.claim
+  // Legacy rows lack an anchored submission. New rows record one atomic
+  // request. Any partial advance can be a terminal cap with a lost reply.
+  if (ledgerBefore === null) return Math.min(through, claimedUsage)
+  return claimedUsage > ledgerBefore ? through : confirmed
 }

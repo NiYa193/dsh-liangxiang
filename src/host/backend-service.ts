@@ -18,9 +18,12 @@
  * balance until the next snapshot arrives.
  */
 import type { StudioIntent, TheaterWallet } from '../shared/theater.ts'
+import { isSettledUsageBatch } from '../compat/dsh/settled-usage.ts'
+import { DurableUsageReader, type DshSessionPersistence } from '../compat/dsh/durable-usage.ts'
+import type { UsageJournal } from './usage-journal.ts'
 import type { UsageObservationOrigin } from '../compat/dsh/usage-observer.ts'
 import { createHash } from 'node:crypto'
-import { DEFAULT_TOKEN_PER_INCENSE, type DailyLiangCase, type LiangHistoryArchive, type VoteResult } from '../domain/index.ts'
+import { INCENSE_WEIGHT_SCALE, DEFAULT_TOKEN_PER_INCENSE, type DailyLiangCase, type LiangHistoryArchive, type VoteResult } from '../domain/index.ts'
 import type {
   V1Bootstrap,
   V1Broadcast,
@@ -31,7 +34,7 @@ import type {
   V1SnapshotResponse,
   V1VoteResult,
 } from '../shared/backend-v1.ts'
-import { businessDayEndsAt, createBusinessDateProvider, type Clock } from '../shared/business-date.ts'
+import { businessDateStartsAt, businessDayEndsAt, createBusinessDateProvider, type Clock } from '../shared/business-date.ts'
 import { DEFAULT_CASE_TITLE, PLUGIN_PACKAGE_NAME, WALLET_CLIENT_UPGRADE_HINT } from '../shared/index.ts'
 import {
   emptyHistoryArchive,
@@ -43,7 +46,7 @@ import { WIRE_SCHEMA_VERSION, type LiangxiangWireState, type WireVoteRequest } f
 import { BackendClientError, STARTUP_BOOTSTRAP_TIMEOUT_MS, type BackendClient } from './backend-client.ts'
 import { generateCommunityKeypair, type CommunityKeypair } from './community-keys.ts'
 import type { LiangHostService, VoteOutcome } from './service.ts'
-import { UsageProjection, type UsageProjectionSink } from './usage-projection.ts'
+import { restoredClaimBaseline, UsageProjection, type UsageProjectionSink } from './usage-projection.ts'
 import type { DailyUsageRecord, SessionUsageWatermark } from './usage-ledger.ts'
 import { parseV1SnapshotResponse, V1_ERROR_CODES } from '../shared/backend-v1.ts'
 import { MARKET_LEGACY_CANDLE_INTERVAL_MS, reconcileMarketFrame, type MarketCandlesResponse, type MarketHistoryResponse, type MarketPositionRequest, type MarketPositionResponse, type MarketState, type MarketStreamEvent, type MarketWallet } from '../shared/market-v1.ts'
@@ -75,6 +78,7 @@ interface PendingClaim {
 }
 
 export interface BackendLiangServiceDeps {
+  requireJournal?: boolean
   client: BackendClient
   /** Host-local timezone used only to bucket observed tokens. */
   timezone: string
@@ -91,9 +95,19 @@ export interface BackendLiangServiceDeps {
 
 export class BackendLiangService implements LiangHostService {
   private readonly client: BackendClient
+  private readonly requireJournal: boolean
   private readonly claimDebounceMs: number
   private readonly warn: (message: string) => void
   private readonly usage: UsageProjection
+  private journal: UsageJournal | null = null
+  private reader: DurableUsageReader | null = null
+  private durableSource: DshSessionPersistence | undefined
+  private scanning = false
+  private scanAt = 0
+  private recoveryStart = 0
+  private journalReady = false
+  private deliveryRetryAt = 0
+  private restoredUsage = new Map<string, DailyUsageRecord>()
   private readonly identityRef: { current: CommunityKeypair | null }
 
   private installationId: string | null = null
@@ -167,6 +181,7 @@ export class BackendLiangService implements LiangHostService {
   private cloudRevision = -1
 
   constructor(deps: BackendLiangServiceDeps) {
+    this.requireJournal = deps.requireJournal === true
     this.clock = deps.clock
     this.client = deps.client
     this.claimDebounceMs = deps.claimDebounceMs ?? CLAIM_DEBOUNCE_MS
@@ -206,6 +221,7 @@ export class BackendLiangService implements LiangHostService {
     daily: Map<string, DailyUsageRecord>,
     sink: UsageProjectionSink,
   ): void {
+    this.restoredUsage = new Map(daily)
     this.usage.hydrate(watermarks, daily, sink)
     this.scheduleClaim()
   }
@@ -236,6 +252,11 @@ export class BackendLiangService implements LiangHostService {
     this.installationId = installationId
     if (replacingIdentity) {
       this.usage.detachDailyTotals()
+      this.restoredUsage.clear()
+      this.journalReady = false
+      this.deliveryRetryAt = 0
+      this.scanAt = 0
+      this.followDurableUsage(this.durableSource)
       this.bootstrap = null
       this.personal = null
       this.activeCase = null
@@ -254,8 +275,56 @@ export class BackendLiangService implements LiangHostService {
   }
 
   attachCommunityIdentity(identity: CommunityKeypair): void {
+    if (this.journal && this.installationId !== identity.installationId) this.journal.bind(identity, this.client.baseUrl)
     this.identityRef.current = identity
     this.attachIdentity(identity.installationId)
+  }
+
+  /** Activated only with durable identity storage. The caller owns the shared DB. */
+  coordinateUsage(journal: UsageJournal, started: number): void {
+    const identity = this.identityRef.current
+    if (!identity || identity.installationId !== this.installationId) throw new Error('usage identity unavailable')
+    journal.bind(identity, this.client.baseUrl, started)
+    this.journal = journal
+    if (this.bootstrap) this.prepareJournal(this.bootstrap)
+    this.scheduleClaim()
+  }
+
+  followDurableUsage(source: DshSessionPersistence | undefined): void {
+    this.reader?.dispose()
+    this.durableSource = source
+    this.reader = source ? new DurableUsageReader(source, this.warn) : null
+    this.scanAt = 0
+  }
+
+  private prepareJournal(bootstrap: V1Bootstrap): void {
+    if (!this.journal) return
+    this.journalReady = false
+    const date = bootstrap.business_date
+    const personal = bootstrap.authoritative_personal_state
+    const old = this.restoredUsage.get(date)
+    const baseline = restoredClaimBaseline(old, Math.max(0, personal.claimed_effective_tokens - (personal.starter_tokens ?? 0)))
+    const legacyHalf = !old ? 0 : (old.inputTokens + old.outputTokens - baseline) * 2 + Math.floor(old.weightCarry / (INCENSE_WEIGHT_SCALE / 2))
+    this.journal.confirmDay(bootstrap, at => this.usage.localBusinessDate(at), legacyHalf, old?.observedAt)
+    this.recoveryStart = businessDateStartsAt(createBusinessDateProvider(bootstrap.business_timezone), date) - this.serverOffset
+    this.journalReady = true
+  }
+
+  /** Only the elected sender consults cross-process history. Never await
+   * a whole corpus scan on startup, the vote path or the snapshot timer. */
+  private scanDurableUsage(): void {
+    const reader = this.reader
+    const journal = this.journal
+    const now = this.clock.now()
+    if (!reader || !journal || this.scanning || now < this.scanAt || !journal.lead()) return
+    this.scanning = true
+    this.scanAt = now + 15_000
+    const current = this.bindingGuard()
+    void reader.scan(journal.scanSince(this.recoveryStart), (id, batch) => {
+      if (current() && reader === this.reader && journal.enqueue(id, batch, 0, at => this.usage.localBusinessDate(at), true)) {
+        this.scheduleClaim()
+      }
+    }).finally(() => { this.scanning = false })
   }
 
   markReadyMemoryOnly(reason: string): void {
@@ -287,7 +356,21 @@ export class BackendLiangService implements LiangHostService {
     // backend's actual business_date still decides which bucket is claimable.
     // This preserves new-day work during an outage or the snapshot-rollover gap.
     const observedDate = this.bootstrap === null ? undefined : this.usage.localBusinessDate()
-    if (!this.usage.observe(sessionId, value, origin, modelId, observedDate)) return
+    if (this.journal && isSettledUsageBatch(value)) {
+      // Capture the final provider sample before DSH advances its JSON cursor.
+      // Catch-up has no reliable fork cut. Only the read handle can recover
+      // an unseen inherited prefix, so retain the normal first-sight fence.
+      const inherited = origin.kind === 'live' ? origin.firstLiveSeq : this.usage.baselineFor(sessionId, value)
+      try {
+        if (this.journal.enqueue(sessionId, value, inherited,
+          observedDate === undefined ? undefined : at => this.usage.localBusinessDate(at), origin.kind === 'catchup')) this.scheduleClaim()
+      } catch {
+        this.warn('[dsh-liangxiang] usage write unavailable; retrying from durable sessions')
+        this.followDurableUsage(this.durableSource)
+        return
+      }
+    }
+    if (!this.usage.observe(sessionId, value, origin, modelId, observedDate, !!this.journal)) return
     this.bump()
     if (observedDate !== undefined && observedDate !== this.businessDate) {
       // Confirm a projected rollover with the server before claiming it.
@@ -306,6 +389,8 @@ export class BackendLiangService implements LiangHostService {
   tick(): void {
     if (this.disposed) return
     this.ticks += 1
+    if (this.journal && this.journalReady && this.authorityAvailable && !this.claimInFlight
+      && this.deliveryRetryAt <= this.clock.now()) this.scheduleClaim()
     if (!this.authorityAvailable) {
       // Recovery must use an authenticated endpoint. The public snapshot may
       // be healthy while this installation's signature/key is rejected, so it
@@ -369,6 +454,8 @@ export class BackendLiangService implements LiangHostService {
     if (this.claimInFlight !== null) await this.claimInFlight.done
     if (!current()) return
     this.pendingClaim = null
+    this.journal?.discard()
+    this.restoredUsage.clear()
     this.usage.discardDailyTotals()
     this.lastClaimSent = -1
     this.displayBaseline = 0
@@ -515,7 +602,7 @@ export class BackendLiangService implements LiangHostService {
         // 梁气 immediately. The backend claim is a background ratchet for
         // spend authority, not the display clock. used incense stays the
         // server ledger so a vote cannot be invented here.
-        effectiveTokensToday: claimableEffectiveTokens(
+        effectiveTokensToday: this.journal ? personal.claimed_effective_tokens : claimableEffectiveTokens(
           personal,
           this.usage.effectiveTokensFor(this.businessDate),
           this.displayBaseline,
@@ -1007,6 +1094,8 @@ export class BackendLiangService implements LiangHostService {
 
   dispose(): void {
     this.disposed = true
+    this.reader?.dispose()
+    this.journal?.release()
     this.stopCloudStream?.()
     this.stopCloudStream = null
     if (this.claimTimer !== null) {
@@ -1057,6 +1146,7 @@ export class BackendLiangService implements LiangHostService {
     if (previousDate === '') this.usage.alignDailyBucket(this.businessDate,
       at => dates.businessDateOf(at + this.serverOffset))
     this.usage.setBusinessDates(dates, bootstrap.server_time)
+    if (previousDate !== this.businessDate || !this.journalReady) this.prepareJournal(bootstrap)
     this.bump()
     if (archiveMoved && this.historyArchive !== null) void this.refreshHistory()
   }
@@ -1129,7 +1219,16 @@ export class BackendLiangService implements LiangHostService {
       await this.claimInFlight.done
     }
     // The first bootstrap confirms both the day and the starting ledger.
-    if (!current() || this.bootstrap === null) return
+    if (!current() || this.bootstrap === null || (this.requireJournal && !this.journal)) return
+    if (this.journal) {
+      if (!this.journalReady || this.deliveryRetryAt > this.clock.now()) return
+      const done = this.deliverUsage(installationId, this.journal)
+      this.claimInFlight = { installationId, done }
+      try { await done } finally {
+        if (this.claimInFlight?.done === done) this.claimInFlight = null
+      }
+      return
+    }
     const businessDate = this.businessDate
     const locallyObserved = this.usage.effectiveTokensFor(businessDate)
     const ledger = this.personal?.claimed_effective_tokens ?? 0
@@ -1155,6 +1254,62 @@ export class BackendLiangService implements LiangHostService {
       }
       if (!this.disposed && this.pendingClaim === null
         && this.usage.effectiveTokensFor(this.businessDate) > this.displayBaseline) this.scheduleClaim()
+    }
+  }
+
+  /** Never treat a balance read as an acknowledgement of an attempt. */
+  private async deliverUsage(installationId: string, journal: UsageJournal): Promise<void> {
+    const current = this.bindingGuard()
+    const date = this.businessDate
+    try {
+      this.scanDurableUsage()
+      // Bounded drain; yield between groups even for a large recovered log.
+      for (let batch = 0; batch < 4; batch++) {
+        const delivery = journal.next(date, this.personal!.claimed_effective_tokens, at => this.usage.localBusinessDate(at))
+        if (!delivery) return
+        let response: V1PersonalStateResponse
+        if (delivery.kind === 'attempts') {
+          if (!this.client.submitAttempts) throw new Error('usage transport unavailable')
+          const reply = await this.client.submitAttempts(installationId, {
+            claim_business_date: date, attempts: delivery.attempts,
+          })
+          if (!current() || date !== this.businessDate) return
+          if (reply.business_date === date) {
+            const legacy = reply.attempt_status === 'legacy'
+            if (!legacy && (reply.attempt_status !== 'accepted'
+              || reply.attempt_ids.length !== delivery.attempts.length
+              || reply.attempt_ids.some((id, index) => id !== delivery.attempts[index]!.attempt_id))) {
+              throw new Error('usage receipt mismatch')
+            }
+            journal.complete(delivery, reply.authoritative_personal_state.claimed_effective_tokens, legacy)
+          }
+          response = reply
+        } else {
+          response = await this.client.submitClaim(installationId, delivery.target, date)
+          if (!current() || date !== this.businessDate) return
+          if (response.business_date === date) {
+            const ledger = response.authoritative_personal_state.claimed_effective_tokens
+            if (ledger < delivery.target && response.claim_notice !== 'claim_capped_absurd') throw new Error('legacy usage unconfirmed')
+            journal.complete(delivery, ledger)
+          }
+        }
+        if (!this.matchesCurrentCase(response)) {
+          await this.refreshChangedCase(response.business_date, response.active_case.id)
+          return
+        }
+        this.adoptPersonalState(response.authoritative_personal_state)
+        this.claimNotice = response.claim_notice ?? null
+        this.bump()
+        if (!current() || date !== this.businessDate) return
+      }
+      this.scheduleClaim()
+    } catch (error) {
+      if (!current() || date !== this.businessDate) return
+      this.deliveryRetryAt = this.clock.now() + Math.max(2_000, error instanceof BackendClientError ? error.retryAfterMs : 0)
+      if (error instanceof BackendClientError && error.status === 429) return
+      journal.release()
+      this.setAuthorityUnavailable(error)
+      this.reportFailure('usage-attempts', error)
     }
   }
 

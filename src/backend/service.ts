@@ -42,6 +42,7 @@ import {
   isValidBroadcastMessage,
   LIANGZI_POLICY_VERSION,
   parseV1PublishCaseRequest,
+  parseV1UsageAttemptClaim,
   type V1Bootstrap,
   type BroadcastLevel,
   type V1Broadcast,
@@ -56,6 +57,8 @@ import {
   type V1SnapshotResponse,
   type V1TokenClaimRequest,
   type V1UnbindResponse,
+  type V1UsageAttemptClaim,
+  type V1UsageAttemptResponse,
   type V1VoteRequest,
   type V1VoteResponse,
   type V1VoteResult,
@@ -82,6 +85,7 @@ import {
 import { WireError } from '../shared/wire.ts'
 import { historyArchiveToV1, type V1HistoryResponse } from '../shared/history-v1.ts'
 import { MarketLedger } from './market-ledger.ts'
+import { recordUsageAttempts, usageProtocol } from './usage-attempts.ts'
 import { MARKET_CANDLE_INTERVAL_MS, parseMarketCandleInterval, type MarketCandleIntervalMs, type MarketCandlesResponse, type MarketHistoryResponse, type MarketPositionRequest, type MarketPositionResponse, type MarketState } from '../shared/market-v1.ts'
 
 /** Thrown when a concurrent duplicate wins the idempotency race. */
@@ -131,7 +135,7 @@ export class LiangxiangBackendService {
   }
 
   retentionFootprint(): Record<string, number> {
-    const tables = ['daily_incense_state', 'liang_vote_request', 'starter_incense_grant', 'case_queue']
+    const tables = ['daily_incense_state', 'usage_attempt_receipt', 'liang_vote_request', 'starter_incense_grant', 'case_queue']
     return Object.fromEntries(tables.map(table => [table,
       Number((this.store.database.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n)]))
   }
@@ -600,7 +604,13 @@ export class LiangxiangBackendService {
 
   bootstrap(installationId: string, now = this.clock.now(), cumulative = true): V1Bootstrap {
     const caseRow = this.ensureActiveCase(now)
-    this.store.transaction(() => this.ensureRow(installationId, caseRow, now, cumulative))
+    const personal = this.store.transaction(() => {
+      this.ensureRow(installationId, caseRow, now, cumulative)
+      return {
+        usage_protocol: usageProtocol(this.requireRow(installationId, caseRow.business_date)),
+        authoritative_personal_state: this.personalState(installationId, caseRow, now),
+      }
+    })
     return {
       schema_version: BACKEND_SCHEMA_VERSION,
       authority_mode: this.config.authorityMode,
@@ -619,10 +629,42 @@ export class LiangxiangBackendService {
         boundaries: liangziPolicyForVersion(caseRow.liangzi_policy_version).boundaries,
       },
       active_case: toV1Case(caseRow),
-      authoritative_personal_state: this.personalState(installationId, caseRow, now),
+      ...personal,
       global_snapshot: this.publishedSnapshot(caseRow, now),
       broadcast: this.activeBroadcast(now),
     }
+  }
+
+  /** Bootstrap is advisory. Either Host can win the day's first write. */
+  applyUsageAttempts(
+    installationId: string,
+    claim: V1UsageAttemptClaim,
+    now = this.clock.now(),
+  ): V1UsageAttemptResponse {
+    const { claim_business_date: date, attempts } = parseV1UsageAttemptClaim(claim)
+    const current = this.ensureActiveCase(now)
+    return this.store.transaction(() => {
+      // An operator may have republished between the two transactions.
+      const active = this.store.activeCaseFor(current.business_date)
+      if (!active) throw new Error('current case missing during usage settlement')
+      this.ensureRow(installationId, active, now)
+      const row = this.requireRow(installationId, active.business_date)
+      const status = date !== active.business_date ? 'wrong_date'
+        : usageProtocol(row) === 'cumulative-only' ? 'legacy' : 'accepted'
+      const fresh = status === 'accepted' ? recordUsageAttempts(this.store, row, attempts) : 0n
+      const capped = fresh > 0n && this.marketLedger.creditAttemptTokens(row, fresh, this.config.absurdClaimTokens, now).capped
+      return {
+        schema_version: BACKEND_SCHEMA_VERSION,
+        business_date: active.business_date,
+        server_time: now,
+        active_case: toV1Case(active),
+        authoritative_personal_state: this.personalState(installationId, active, now),
+        attempt_status: status,
+        attempt_ids: status === 'accepted' ? attempts.map(attempt => attempt.attempt_id) : [],
+        claim_applied: fresh > 0n,
+        ...(capped ? { claim_notice: 'claim_capped_absurd' as const } : {}),
+      }
+    })
   }
 
   /**
@@ -644,6 +686,9 @@ export class LiangxiangBackendService {
       const outcome = this.store.transaction(() => {
         this.ensureRow(installationId, caseRow, now, cumulative)
         const row = this.requireRow(installationId, caseRow.business_date)
+        // Never let an older Host add a cumulative observation on top of
+        // today's per-attempt receipts. Empty probes never set this flag.
+        if (row.attempts_enabled) return { applied: false, notice: undefined }
         const requested = claim.claimed_effective_tokens
         // Monotonic ratchet only: the claim is a host observation (A3 soft
         // trust), never rewound. A single-claim jump beyond the absurd ceiling

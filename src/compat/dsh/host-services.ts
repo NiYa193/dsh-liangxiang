@@ -117,6 +117,7 @@ export interface DshStorageDomainFacility {
 
 /** DSH services reachable from an inject-scoped context, narrowly typed. */
 export interface DshHostServices {
+  sessionPersistence?: import('./durable-usage.ts').DshSessionPersistence
   sessionProjections?: DshSessionProjections
   sessions?: DshSessions
   webServer?: DshWebServer

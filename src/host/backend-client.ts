@@ -31,6 +31,9 @@ import {
   parseV1AdmissionClaimResponse,
   parseV1AdmissionTicketsResponse,
   parseV1Bootstrap,
+  parseV1UsageAttemptResponse,
+  type V1UsageAttemptClaim,
+  type V1UsageAttemptResponse,
   parseV1PersonalStateResponse,
   parseV1RekeyResponse,
   parseV1SnapshotResponse,
@@ -96,6 +99,7 @@ export interface BackendClient {
     deviceFingerprint: string,
   ) => Promise<V1AdmissionClaimResponse>
   rekeyIdentity: (installationId: string) => Promise<V1RekeyResponse>
+  submitAttempts?: (installationId: string, claim: V1UsageAttemptClaim) => Promise<V1UsageAttemptResponse>
   submitClaim: (
     installationId: string,
     claimedEffectiveTokens: number,
@@ -242,6 +246,11 @@ export function createBackendClient(options: BackendClientOptions): BackendClien
         method: 'POST',
         installationId,
         body: {},
+      }))
+    },
+    async submitAttempts(installationId, claim) {
+      return parseV1UsageAttemptResponse(await request('/usage-attempts', {
+        method: 'POST', installationId, body: claim,
       }))
     },
     async submitClaim(installationId, claimedEffectiveTokens, claimBusinessDate) {

@@ -46,6 +46,7 @@ describe('host half wiring', () => {
   it('installs lifecycle + timers as effects and requests the DSH seams via inject', () => {
     const dir = mkdtempSync(join(tmpdir(), 'liangxiang-host-apply-'))
     const logPath = join(dir, 'liangxiang.log')
+    vi.stubEnv('DSH_HOME', dir)
     vi.stubEnv('LIANGXIANG_BACKEND_URL', 'local')
     vi.stubEnv('LIANGXIANG_HOST_LOG', logPath)
     vi.useFakeTimers()
@@ -60,6 +61,7 @@ describe('host half wiring', () => {
     expect(injectedDeps).toEqual([
       ['webServer'],
       ['storageDomain'],
+      ['sessionPersistence'],
       ['sessionProjections', 'sessions'],
     ])
 
@@ -93,6 +95,25 @@ function delayedIdentityStorage(beforeIdentityWrite: () => Promise<void>) {
   return { storageDomain, domains }
 }
 
+it('does not expose the DSH home path in logs when the journal directory cannot be created', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'liangxiang-apply-'))
+  const logPath = join(dir, 'host.log')
+  vi.stubEnv('DSH_HOME', logPath)
+  vi.stubEnv('LIANGXIANG_HOST_LOG', logPath)
+  vi.stubEnv('LIANGXIANG_BACKEND_URL', 'local')
+  const { ctx, disposers } = fakeHostContext()
+  Object.assign(ctx, delayedIdentityStorage(async () => {}))
+  try {
+    apply(ctx)
+    await vi.waitFor(() => expect(readFileSync(logPath, 'utf8')).toContain('persistence unavailable'))
+    expect(readFileSync(logPath, 'utf8')).not.toContain(dir)
+  } finally {
+    for (const dispose of disposers.reverse()) dispose()
+    vi.unstubAllEnvs()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 it('rebinds the active fallback service when durable identity creation outlasts startup', async () => {
   vi.useFakeTimers()
   const gate = Promise.withResolvers<void>()
@@ -103,6 +124,7 @@ it('rebinds the active fallback service when durable identity creation outlasts 
     effect: (callback: () => () => void) => { disposers.push(callback()) },
     inject: (_deps: string[], callback: (scoped: unknown) => void) => callback(ctx) }
   const dir = mkdtempSync(join(tmpdir(), 'liangxiang-identity-delay-'))
+  vi.stubEnv('DSH_HOME', dir)
   vi.stubEnv('LIANGXIANG_BACKEND_URL', 'http://127.0.0.1:1')
   vi.stubEnv('LIANGXIANG_HOST_LOG', join(dir, 'host.log'))
   const attach = vi.spyOn(BackendLiangService.prototype, 'attachCommunityIdentity')
@@ -141,6 +163,7 @@ it('owns and disposes an online candidate while durable identity creation is pen
     effect: (callback: () => () => void) => { disposers.push(callback()) },
     inject: (_deps: string[], callback: (scoped: unknown) => void) => callback(ctx),
     webServer: { register: (value: DshWebRoute) => { route = value; return () => { route = undefined } } } }
+  vi.stubEnv('DSH_HOME', dir)
   vi.stubEnv('LIANGXIANG_BACKEND_URL', 'local')
   vi.stubEnv('LIANGXIANG_HOST_LOG', join(dir, 'host.log'))
   vi.stubEnv('LIANGXIANG_BARS_DIR', join(dir, 'bars'))

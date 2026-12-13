@@ -1,5 +1,5 @@
 /**
- * SQLite schema (v18) for the Liangxiang backend.
+ * SQLite schema (v19) for the Liangxiang backend.
  *
  * Design notes that matter for the frozen invariants:
  *
@@ -31,7 +31,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { VOTE_COUNT_MAX } from '../domain/index.ts'
 
 import { theaterTicketTables } from './theater-schema.ts'
-export const BACKEND_SCHEMA_USER_VERSION = 18
+export const BACKEND_SCHEMA_USER_VERSION = 19
 
 const DDL = `
 CREATE TABLE IF NOT EXISTS daily_liang_case (
@@ -500,6 +500,27 @@ export function migrate(db: DatabaseSync): void {
       if (current < 18) {
         db.exec(theaterTicketTables)
         db.exec('CREATE INDEX IF NOT EXISTS ticket_owner_edition ON ticket(owner,program,version,expires_at)')
+      }
+      if (current < 19) {
+        // Existing daily growth is cumulative-only. A gift alone leaves the
+        // day open for either protocol. Never reconstruct IDs from old totals.
+        if (!tableColumns(db, 'daily_incense_state').includes('attempts_enabled')) {
+          db.exec(`ALTER TABLE daily_incense_state ADD COLUMN attempts_enabled INTEGER NOT NULL
+            DEFAULT 0 CHECK (attempts_enabled IN (0,1))`)
+        }
+        if (!tableColumns(db, 'incense_wallet').includes('usage_half_token')) {
+          db.exec(`ALTER TABLE incense_wallet ADD COLUMN usage_half_token INTEGER NOT NULL
+            DEFAULT 0 CHECK (usage_half_token IN (0,1))`)
+        }
+        // Date is payload, never part of the key. Re-dating a completed
+        // attempt after midnight must not make that usage spendable twice.
+        db.exec(`CREATE TABLE IF NOT EXISTS usage_attempt_receipt (
+          installation_id TEXT NOT NULL,
+          attempt_id TEXT NOT NULL CHECK (length(attempt_id)=64 AND attempt_id NOT GLOB '*[^0-9a-f]*'),
+          business_date TEXT NOT NULL,
+          half_tokens INTEGER NOT NULL CHECK (half_tokens BETWEEN 1 AND 9007199254740991),
+          PRIMARY KEY (installation_id,attempt_id)
+        ) WITHOUT ROWID`)
       }
       db.exec(`PRAGMA user_version = ${BACKEND_SCHEMA_USER_VERSION}`)
     }

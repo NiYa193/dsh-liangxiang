@@ -228,6 +228,8 @@ export interface V1Snapshot {
 export interface V1Bootstrap {
   schema_version: typeof BACKEND_SCHEMA_VERSION
   authority_mode: BackendAuthorityMode
+  /** Advisory for this installation and business date. Older servers omit it. */
+  usage_protocol?: 'attempts-v1' | 'cumulative-only'
   server_time: number
   business_date: string
   business_timezone: string
@@ -300,6 +302,21 @@ export interface V1TokenClaimRequest {
   claim_business_date: string
 }
 
+/** Signed Host observations. Never include session, source, route or text. */
+export const USAGE_ATTEMPT_BATCH_MAX = 64
+
+export interface V1UsageAttempt {
+  attempt_id: string
+  /** Positive integer in half Pro-equivalent Tokens. */
+  half_tokens: number
+}
+
+export interface V1UsageAttemptClaim {
+  claim_business_date: string
+  /** An empty probe must not reserve the protocol for the current day. */
+  attempts: V1UsageAttempt[]
+}
+
 export interface V1PersonalStateResponse {
   schema_version: typeof BACKEND_SCHEMA_VERSION
   business_date: string
@@ -310,6 +327,12 @@ export interface V1PersonalStateResponse {
   claim_applied?: boolean
   /** Set when the claim was clamped as absurd (so it reads as a guard, not a bug). */
   claim_notice?: 'claim_capped_absurd'
+}
+
+export interface V1UsageAttemptResponse extends V1PersonalStateResponse {
+  attempt_status: 'accepted' | 'legacy' | 'wrong_date'
+  /** Accepted batches echo all IDs in request order, including retries. */
+  attempt_ids: string[]
 }
 
 export interface V1SnapshotResponse {
@@ -693,6 +716,10 @@ export function parseV1Bootstrap(raw: unknown): V1Bootstrap {
   if (!isBackendAuthorityMode(authorityMode)) {
     throw new WireError('bootstrap.authority_mode', `unknown authority mode ${String(authorityMode)}`)
   }
+  const usageProtocol = record.usage_protocol
+  if (usageProtocol !== undefined && usageProtocol !== 'attempts-v1' && usageProtocol !== 'cumulative-only') {
+    throw new WireError('bootstrap.usage_protocol', 'unknown usage protocol')
+  }
   const liangziPolicy = parseLiangziPolicy(record.liangzi_policy, 'bootstrap.liangzi_policy')
   const snapshot = parseV1Snapshot(
     record.global_snapshot,
@@ -704,6 +731,7 @@ export function parseV1Bootstrap(raw: unknown): V1Bootstrap {
   return {
     schema_version: BACKEND_SCHEMA_VERSION,
     authority_mode: authorityMode,
+    ...(usageProtocol === undefined ? {} : { usage_protocol: usageProtocol }),
     server_time: requireFinite(record.server_time, 'bootstrap.server_time'),
     business_date: requireBusinessDate(record.business_date, 'bootstrap.business_date'),
     business_timezone: requireString(record.business_timezone, 'bootstrap.business_timezone'),
@@ -904,6 +932,57 @@ export function parseV1PersonalStateResponse(raw: unknown): V1PersonalStateRespo
   if (claimApplied !== undefined) parsed.claim_applied = claimApplied
   if (claimNotice !== undefined) parsed.claim_notice = claimNotice
   return parsed
+}
+
+function requireAttemptId(raw: unknown, field: string): string {
+  if (typeof raw !== 'string' || !/^[0-9a-f]{64}$/.test(raw)) {
+    throw new WireError(field, 'expected 64 lowercase hexadecimal characters')
+  }
+  return raw
+}
+
+function requireAttemptBatch(raw: unknown, field: string): unknown[] {
+  if (!Array.isArray(raw) || raw.length > USAGE_ATTEMPT_BATCH_MAX) {
+    throw new WireError(field, `expected an array of at most ${USAGE_ATTEMPT_BATCH_MAX} items`)
+  }
+  return raw
+}
+
+export function parseV1UsageAttemptClaim(raw: unknown): V1UsageAttemptClaim {
+  const record = asRecord(raw, 'usage')
+  if (Object.keys(record).some(key => key !== 'attempts' && key !== 'claim_business_date')) {
+    throw new WireError('usage', 'unexpected claim field')
+  }
+  const attempts = Array.from(requireAttemptBatch(record.attempts, 'usage.attempts'), (item, index) => {
+    const field = `usage.attempts[${index}]`
+    const attempt = asRecord(item, field)
+    if (Object.keys(attempt).some(key => key !== 'attempt_id' && key !== 'half_tokens')) {
+      throw new WireError(field, 'unexpected attempt field')
+    }
+    const half = requireCount(attempt.half_tokens, `${field}.half_tokens`)
+    if (half === 0) throw new WireError(`${field}.half_tokens`, 'must be positive')
+    return { attempt_id: requireAttemptId(attempt.attempt_id, `${field}.attempt_id`), half_tokens: half }
+  })
+  return { claim_business_date: requireBusinessDate(record.claim_business_date, 'usage.claim_business_date'), attempts }
+}
+
+export function parseV1UsageAttemptResponse(raw: unknown): V1UsageAttemptResponse {
+  const record = asRecord(raw, 'usageResponse')
+  const response = parseV1PersonalStateResponse(record)
+  if (response.business_date !== response.active_case.business_date || response.active_case.status !== 'active'
+    || response.business_date !== response.authoritative_personal_state.business_date) {
+    throw new WireError('usageResponse', 'current case, personal state and business date must agree')
+  }
+  const status = record.attempt_status
+  if (status !== 'accepted' && status !== 'legacy' && status !== 'wrong_date') {
+    throw new WireError('usageResponse.attempt_status', 'expected accepted/legacy/wrong_date')
+  }
+  const ids = Array.from(requireAttemptBatch(record.attempt_ids, 'usageResponse.attempt_ids'),
+    (id, index) => requireAttemptId(id, `usageResponse.attempt_ids[${index}]`))
+  if (status !== 'accepted' && (ids.length > 0 || response.claim_applied === true)) {
+    throw new WireError('usageResponse', 'rejected batch cannot acknowledge usage')
+  }
+  return { ...response, attempt_status: status, attempt_ids: ids }
 }
 
 /** Validate a vote request body (backend boundary). */

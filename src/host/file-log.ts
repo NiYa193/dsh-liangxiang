@@ -33,6 +33,14 @@ function entryPackage(entry: string | undefined): { entry: string, root: string,
   return undefined
 }
 
+function isDesktopEntry(pkg: ReturnType<typeof entryPackage>): boolean {
+  return pkg?.name === '@deepseek-ai/dsh-desktop-host' && resolve(pkg.root, 'lib/index.js') === pkg.entry
+}
+
+export function isDesktopHost(): boolean {
+  return isDesktopEntry(entryPackage(process.argv[1]))
+}
+
 function hostLogSource(runtime: HostLogRuntime): string {
   const pid = runtime.pid ?? process.pid
   const host = Number.isSafeInteger(pid) && pid > 0 ? `h${pid.toString(36)}` : 'unknown'
@@ -45,7 +53,7 @@ function hostLogSource(runtime: HostLogRuntime): string {
     const cli = pkg?.name === '@deepseek-ai/dsh' && bin !== undefined && resolve(pkg.root, bin) === pkg.entry
     // Official Desktop spawns this exact package entry. A profile named
     // "desktop", Electron alone, and browser UA are not Desktop evidence.
-    const desktop = pkg?.name === '@deepseek-ai/dsh-desktop-host' && resolve(pkg.root, 'lib/index.js') === pkg.entry
+    const desktop = isDesktopEntry(pkg)
     const args = argv.slice(2)
     const flag = args.findIndex(arg => arg === '--profile' || arg.startsWith('--profile='))
     if (desktop) kind = 'Desktop'

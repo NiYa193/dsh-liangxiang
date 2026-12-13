@@ -1,6 +1,6 @@
 # 梁相：当前架构与事实索引
 
-当前源码为未发布候选 `PLUGIN_VERSION=2.0.2-alpha.2`，构建标识 `SERVER_BUILD=2.0.2-alpha.2-u1`，SQLite schema 18。上版验收见 [2.0.1 记录](RELEASE_201_READINESS.md)。
+当前源码为未发布候选 `PLUGIN_VERSION=2.0.2-alpha.3`，构建标识 `SERVER_BUILD=2.0.2-alpha.3-u1`，SQLite schema 19。上版验收见 [2.0.1 记录](RELEASE_201_READINESS.md)。
 
 ## 当前运行边界
 
@@ -17,7 +17,7 @@
 DSH 最终请求用量
   → compat/dsh 观察与持久化游标
   → Host 按请求路由折算 Pro 当量
-      ├─ 在线：签名声明 → Backend / SQLite 累计钱包与事务记账
+      ├─ 在线：共享结算队列 → 签名申报 → Backend / SQLite 回执与累计钱包
       └─ 离线：独立本地账本
   → 云端 SSE → Host → 同源 HTTP + SSE → 今日梁案 / 香火环 / 梁祠 / 香火交易
 ```
@@ -66,7 +66,8 @@ Desktop 通过原生“插件 → 添加插件”输入完整包名 `dsh-liangxi
 - `src/backend/`：HTTP、SQLite 事务、身份、票据、快照与梁祠。
 
 存储使用既有 DSH storage domain。在线为 `liangxiang.json`，离线为 `liangxiang_local.json`；
-走势是唯一例外，按业务日落 `storages/liangxiang-bars/days/<date>.json`（可重建的派生数据，坏文件只跳过）；
+同一 DSH 数据目录下，Web 和 Desktop 在 `storages/liangxiang-usage/` 共用启动锁和结算数据库。两个进程均可写入最终请求，优先由 Desktop 发送。只读恢复范围和旧版边界见[兼容说明](COMPATIBILITY.md#同机双端凝香)。
+走势按业务日落 `storages/liangxiang-bars/days/<date>.json`（可重建的派生数据，坏文件只跳过）；
 正常更新/卸载不删除账本。Backend 数据位于运维配置的 SQLite 文件，迁移和备份规则见 [`121-vps-deploy.md`](121-vps-deploy.md)。
 
 ## 验证与协作

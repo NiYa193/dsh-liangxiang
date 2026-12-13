@@ -42,6 +42,7 @@ export interface IncenseRow {
   token_per_incense: number
   claim_source: string
   starter_tokens: number
+  attempts_enabled: 0 | 1
   version: number
   created_at: number
   updated_at: number

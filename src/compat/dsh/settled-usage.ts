@@ -8,6 +8,9 @@
  */
 export interface SettledRequestUsage {
   startOffset: number
+  startedAt?: number
+  /** Logical step coordinates survive log offset renumbering. */
+  coordinates?: readonly [turn: number, step: number, attempt: number]
   endOffset: number
   endedAt: number
   provider: string | null
@@ -80,6 +83,9 @@ export function isSettledUsageBatch(raw: unknown): raw is SettledUsageBatch {
   return value.requests.every(rawRequest => {
     const request = record(rawRequest)
     if (request === null || !count(request.startOffset) || !count(request.endOffset)
+      || (request.coordinates !== undefined && (!Array.isArray(request.coordinates)
+        || request.coordinates.length !== 3 || !request.coordinates.every(count)))
+      || (request.startedAt !== undefined && !count(request.startedAt))
       || request.startOffset > request.endOffset || request.endOffset <= previousEnd
       || request.endOffset > (value.throughOffset as number)
       || !count(request.endedAt) || !count(request.inputTokens) || !count(request.outputTokens)
@@ -94,8 +100,9 @@ export function isSettledUsageBatch(raw: unknown): raw is SettledUsageBatch {
 /** O(1) metadata per live session; never retains the log or message bodies. */
 export class RequestUsageSettler {
   private currentRoute = route(null)
+  private ordinal = 0
   private attempt: {
-    turn: number, step: number, startOffset: number,
+    turn: number, step: number, startOffset: number, startedAt: number,
     route: { provider: string | null, model: string | null },
     sample: { inputTokens: number, outputTokens: number } | null,
     sampled: boolean,
@@ -114,8 +121,9 @@ export class RequestUsageSettler {
       this.currentRoute = route(data)
       if (this.attempt !== null && !this.attempt.sampled) this.attempt.route = this.currentRoute
     } else if ((event.type === 'step/start' || event.type === 'llm/retry-started') && count(data.turn) && count(data.step)) {
+      this.ordinal = event.type === 'step/start' ? 0 : this.ordinal + 1
       this.attempt = {
-        turn: data.turn, step: data.step, startOffset: event.seq + 1,
+        turn: data.turn, step: data.step, startOffset: event.seq + 1, startedAt: event.time,
         route: this.currentRoute, sample: null, sampled: false,
       }
     } else if (this.attempt !== null && this.attempt.turn === data.turn && this.attempt.step === data.step) {
@@ -146,7 +154,8 @@ export class RequestUsageSettler {
     this.attempt = null
     if (closed?.sample === null || closed === null || !count(event.time)) return null
     return {
-      startOffset: closed.startOffset, endOffset: event.seq + 1,
+      coordinates: [closed.turn, closed.step, this.ordinal],
+      startOffset: closed.startOffset, startedAt: closed.startedAt, endOffset: event.seq + 1,
       endedAt: event.time, ...closed.route, ...closed.sample,
     }
   }
