@@ -166,6 +166,7 @@ export function creditSettledUsageBatch(
   origin: UsageObservationOrigin,
   businessDate: string,
   dateOf: (instant: number) => string,
+  onCredit?: (updated: DailyUsageRecord) => void,
 ): { watermark: SessionUsageWatermark, record: DailyUsageRecord } {
   const sessionFormat = batch.sessionFormat ?? previous?.sessionFormat
   const formatChanged = previous !== undefined && batch.sessionFormat !== undefined && (previous.sessionFormat ?? 0) !== batch.sessionFormat
@@ -191,6 +192,7 @@ export function creditSettledUsageBatch(
       updated,
       request.inputTokens, request.outputTokens, request.model, request.endedAt,
     )
+    onCredit?.(updated)
   }
   return { watermark, record: updated }
 }

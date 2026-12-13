@@ -13,7 +13,7 @@ import {
   type LocalIncenseStats,
   type VoteType,
 } from '../domain/index.ts'
-import { LOCAL_EPITHET_STORAGE_KEY } from './local-epithet-store.ts'
+import { LOCAL_EPITHET_STORAGE_KEY, saveLocalEpithetRecord } from './local-epithet-store.ts'
 
 export const LOCAL_INCENSE_STORAGE_KEY = 'liangxiang:local-incense:v1'
 
@@ -64,23 +64,17 @@ function readLegacyToday(store: Storage): { up: number, down: number, businessDa
   }
 }
 
-function migrateFromEpithet(store: Storage, businessDate: string): LocalIncenseLedger {
+function loadStored(store: Storage): StoredLocalIncense | null {
+  const saved = readStored(store)
+  if (saved) return saved
   const legacy = readLegacyToday(store)
-  if (legacy === null) return { ...EMPTY_LOCAL_INCENSE }
-  if (legacy.businessDate === businessDate) {
-    return {
-      lifetimeUp: legacy.up,
-      lifetimeDown: legacy.down,
-      todayUp: legacy.up,
-      todayDown: legacy.down,
-    }
+  if (!legacy) return null
+  const migrated = {
+    lifetimeUp: legacy.up, lifetimeDown: legacy.down,
+    todayUp: legacy.up, todayDown: legacy.down, businessDate: legacy.businessDate,
   }
-  return {
-    lifetimeUp: legacy.up,
-    lifetimeDown: legacy.down,
-    todayUp: 0,
-    todayDown: 0,
-  }
+  persist(store, migrated, legacy.businessDate)
+  return migrated
 }
 
 function persist(store: Storage, ledger: LocalIncenseLedger, businessDate: string): void {
@@ -100,35 +94,38 @@ function persist(store: Storage, ledger: LocalIncenseLedger, businessDate: strin
 export function loadLocalIncenseLedger(businessDate: string, storage?: Storage | null): LocalIncenseLedger {
   const store = storageOf(storage)
   if (store === null || !isBusinessDate(businessDate)) return { ...EMPTY_LOCAL_INCENSE }
-  const stored = readStored(store)
-  if (stored === null) {
-    const migrated = migrateFromEpithet(store, businessDate)
-    persist(store, migrated, businessDate)
-    return migrated
-  }
-  if (stored.businessDate === businessDate) {
-    return {
-      lifetimeUp: stored.lifetimeUp,
-      lifetimeDown: stored.lifetimeDown,
-      todayUp: stored.todayUp,
-      todayDown: stored.todayDown,
-    }
-  }
-  const rolled = rollLocalIncenseDay(stored)
-  persist(store, rolled, businessDate)
-  return rolled
+  const stored = loadStored(store)
+  if (stored === null) return { ...EMPTY_LOCAL_INCENSE }
+  const { businessDate: date, ...ledger } = stored
+  // An older tab must never roll another tab's new-day record backwards.
+  const view = date === businessDate ? ledger : rollLocalIncenseDay(ledger)
+  if (date < businessDate) persist(store, view, businessDate)
+  return view
 }
 
 export function rememberLocalIncenseVote(
   voteType: VoteType,
   spent: number,
-  businessDate: string,
+  voteDate: string,
+  currentDate: string,
   storage?: Storage | null,
 ): LocalIncenseStats {
-  const next = recordLocalIncenseVote(loadLocalIncenseLedger(businessDate, storage), voteType, spent)
+  // Inside the shared stats lock, either the current tab or a different
+  // tab may already have advanced the day since this vote was submitted.
   const store = storageOf(storage)
-  if (store !== null && isBusinessDate(businessDate)) persist(store, next, businessDate)
-  return deriveLocalIncenseStats(next)
+  const saved = store && loadStored(store)
+  const date = saved && saved.businessDate > currentDate ? saved.businessDate : currentDate
+  const ledger = saved === null ? EMPTY_LOCAL_INCENSE
+    : saved.businessDate === date ? saved : rollLocalIncenseDay(saved)
+  const next = recordLocalIncenseVote(ledger, voteType, spent)
+  if (voteDate !== date) {
+    next.todayUp = ledger.todayUp
+    next.todayDown = ledger.todayDown
+  } else {
+    saveLocalEpithetRecord({ up: next.todayUp, down: next.todayDown }, date, store)
+  }
+  if (store !== null && isBusinessDate(date)) persist(store, next, date)
+  return deriveLocalIncenseStats(date === currentDate ? next : rollLocalIncenseDay(next))
 }
 
 export function readLocalIncenseStats(businessDate: string, storage?: Storage | null): LocalIncenseStats {

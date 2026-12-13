@@ -7,13 +7,13 @@
 
 | 项 | 当前事实 |
 |---|---|
-| 梁相版本 | 2.0.1 |
-| 状态 | 全量候选。公开插件为 2.0.0。实包与当前 DSH 的验收见 [2.0.1 检查记录](RELEASE_201_READINESS.md) |
+| 梁相版本 | 2.0.2-alpha.1 |
+| 状态 | 未发布的 Host 修复候选。见[本轮验证](WORK_TRACKER.md)与[上版验收](RELEASE_201_READINESS.md)。 |
 | DSH CLI / Web App / UI renderer/layout/slots | 0.2.1-rc.2（同一版本） |
 | DSH tag / commit | dsh-v0.2.1-rc.2 / 687f282e86 |
 | Cordis | 4.0.5 |
 | Session 持久化格式 | 4，取自 SessionHeader.version |
-| 验证运行时 | Node 22.23.1 / pnpm 11.28.5 |
+| 历史基线运行时 | Node 22.23.1 / pnpm 11.28.5 |
 | 上游源码工具链 | Node ^22.19.0 或 >=24；pnpm 11.28.5 |
 
 ### 2.0.1 在 DSH 0.2.2-rc.5 的实装核验

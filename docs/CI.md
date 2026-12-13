@@ -58,7 +58,7 @@ dev 已确认完整纳入 main 后删除，本机 `upstream/dev` 跟踪引用已
 ## 隐私门禁
 
 - 安装 `node scripts/install-privacy-hooks.mjs`，在本地提交内容、提交说明和推送前检查；
-  既有 hooks 会串联保留，同仓所有 worktree 共用门禁。提交身份使用你自己的账号，即本仓库
+  既有 hooks 会串联保留。提交身份使用你自己的账号，即本仓库
   配置的 `user.name` / `user.email`。Git commit／标签默认不签名，GPG／SSH 签名可选。
 - 主仓 PR 必须通过 `privacy`，检查最终文件、每个新提交的说明/新增内容、作者与提交者
   邮箱，以及 PR 标题和描述。编辑描述时单独重查，不重复执行三平台验证。

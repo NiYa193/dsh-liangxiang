@@ -20,7 +20,6 @@ import { deriveLocalEpithet, deriveLocalIncenseStats, EMPTY_LOCAL_INCENSE, VOTE_
 import { EMPTY_INCENSE_FEEDBACK_MS, VOTE_FEEDBACK_MS, formatAcceptedVoteFeedback, HOMEPAGE_URL, HOVER_TEXT, LIANGZI_STATE_LABELS, NO_INCENSE_GAG, NO_INCENSE_REASON, RECONCILE_DONE, VOTE_DOWN_NAME, VOTE_RATE_LIMITED, VOTE_UP_NAME, isEmptyIncenseFeedback } from '../shared/index.ts'
 import type { HostAuthorityPreference } from '../shared/wire.ts'
 import { initialDshDockClearance } from '../compat/dsh/default-dock.ts'
-import { rememberLocalEpithetVote } from './local-epithet-store.ts'
 import { combineLocalIncenseStats, readLocalIncenseStats, rememberLocalIncenseVote } from './local-incense-store.ts'
 import { cycleSoundLevel, playArchiveSeal, playIncenseEarn, playLiangziShift, playNoIncense, playSquish, playVolumePreview, playVoteDown, playVoteDump, playVoteUp, soundLevel as readSoundLevel } from './sound.ts'
 import { DUMP_AUTO_RELEASE_MS, chargeProgress, holdReleaseAction } from './vote-charge.ts'
@@ -322,8 +321,9 @@ export function LiangxiangBadge(): ReactElement {
   const reducedMotion = useReducedMotion()
   // Smoothed + rate-extrapolated ring fill for the 油门 feel (presentation only).
   const throttle = useThrottleFill(state.personal, reducedMotion)
-  const displayTotalIncense = useTweenedCount(state.snapshot.totalIncense, reducedMotion)
-  const displayUniqueVoters = useTweenedCount(state.snapshot.uniqueVoters, reducedMotion)
+  const caseScope = `${state.authorityMode}:${state.businessDate}:${state.activeCase.id}`
+  const displayTotalIncense = useTweenedCount(state.snapshot.totalIncense, reducedMotion, caseScope)
+  const displayUniqueVoters = useTweenedCount(state.snapshot.uniqueVoters, reducedMotion, caseScope)
   const [soundLevel, setSoundLevel] = useState(() => readSoundLevel())
   const onCycleSound = useCallback(() => {
     const next = cycleSoundLevel()
@@ -609,7 +609,7 @@ export function LiangxiangBadge(): ReactElement {
   const [condensedIncense, setCondensedIncense] = useState(0)
   const [settlementSequence, setSettlementSequence] = useState(0)
   const [incensePeekSequence, setIncensePeekSequence] = useState(0)
-  const incenseScope = `${state.authorityMode}:${state.businessDate}:${state.activeCase.id}:${state.connection}`
+  const incenseScope = `${caseScope}:${state.connection}`
   const incenseCaption = usePersonalIncenseCaption({
     scopeKey: incenseScope,
     condensedIncense, settlementSequence, peekSequence: incensePeekSequence,
@@ -651,6 +651,7 @@ export function LiangxiangBadge(): ReactElement {
 
   // Transient vote feedback (已上香).
   const [voteFeedback, setVoteFeedback] = useState('')
+  useLayoutEffect(() => { setVoteFeedback('') }, [caseScope])
   const [utilityOpen, setUtilityOpen] = useState(false)
   const pondRef = useMainPanelPond({ remainingIncense: state.personal.remainingIncense, reducedMotion,
     active: open && !utilityOpen && !welcomeVisible && !releaseNotesVisible })
@@ -793,13 +794,26 @@ export function LiangxiangBadge(): ReactElement {
     }
     const requested = Math.min(Math.max(1, count), remainingBefore, VOTE_COUNT_MAX)
     voteInFlight.current = true
+    const isCurrent = (): boolean => {
+      const current = store.getSnapshot()
+      return current.businessDate === latest.businessDate && current.activeCase.id === latest.activeCase.id
+        && current.authorityMode === latest.authorityMode
+    }
     // A synchronous store failure (issue #26 was one) becomes a rejection, so
     // the handlers below and the `.finally` lock release always run.
     const pending = startVoteIntent(() => store.vote(voteType, { count: requested }))
     pending.then(
       (result) => {
+        if (result.status === 'rejected' && !isCurrent()) return
         if (result.status === 'accepted') {
           const spent = result.spentIncense ?? 1
+          if (spent > 0) {
+            void updateLocalStats(() => {
+              const currentDate = store.getSnapshot().businessDate
+              setLocalIncense(rememberLocalIncenseVote(voteType, spent, latest.businessDate, currentDate))
+            }).catch(() => undefined)
+          }
+          if (!isCurrent()) return
           if (spent > 1) {
             playVoteDump(voteType)
             setDumpBurst(voteType)
@@ -809,14 +823,6 @@ export function LiangxiangBadge(): ReactElement {
             }, 460)
           } else if (voteType === 'up') playVoteUp()
           else playVoteDown()
-          if (spent > 0) {
-            const date = store.getSnapshot().businessDate
-            void updateLocalStats(() => {
-              rememberLocalEpithetVote(voteType, spent, date)
-              const latest = rememberLocalIncenseVote(voteType, spent, date)
-              if (store.getSnapshot().businessDate === date) setLocalIncense(latest)
-            }).catch(() => undefined)
-          }
           setVoteFeedback(formatAcceptedVoteFeedback(
             voteType === 'up' ? VOTE_UP_NAME : VOTE_DOWN_NAME,
             spent,
@@ -833,6 +839,7 @@ export function LiangxiangBadge(): ReactElement {
         }
       },
       (error: unknown) => {
+        if (!isCurrent()) return
         console.warn('[dsh-liangxiang] 打梁失败', error instanceof LiveTransportError ? error.status : '')
         setVoteFeedback(error instanceof LiveTransportError && error.status === 429
           ? VOTE_RATE_LIMITED

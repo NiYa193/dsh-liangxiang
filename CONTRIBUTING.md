@@ -15,13 +15,15 @@ git remote set-url --push upstream DISABLED
 git config remote.pushDefault origin
 git config push.default simple
 git fetch upstream
-git switch -c feat/your-change upstream/main
+git switch --no-track -c feat/your-change upstream/main
 git push -u origin feat/your-change
 ```
 
-`origin` 必须是个人 fork；`upstream` 用于同步，禁止直接推送。多个会话并行时使用
-各自的 worktree/目录、分支和隔离测试 Profile；不要共享 checkout、切换别人的分支
-或使用别人的手测端口。先读 `AGENTS.md` 与 `docs/CURRENT_ARCHITECTURE.md`。
+`origin` 指向个人 fork，`upstream` 只用于同步。先读 `AGENTS.md` 和
+`docs/CURRENT_ARCHITECTURE.md`。按 [项目协作规则](AGENTS.md#project-workflow)
+在唯一主目录开发，每批以最新 `upstream/main` 为基线。并行任务按文件分工，
+期间禁止切换分支。隔离测试数据与 Profile，必要时仅在系统临时目录保留一份
+测试快照。交接和独立审查结果记入[工作清单](docs/WORK_TRACKER.md)。
 
 个人推送先完成本地验证；云端 CI 在向社区 main 提 PR 时执行三平台、隐私、完整
 安装、浏览器与隔离在线检查。合入后不重复跑同一轮 push 检查。
@@ -69,7 +71,7 @@ compat/dsh/  唯一允许直接触碰 DSH API 的层，每个适配函数注明�
 
 ## 提交后立刻 push
 
-每次完成的改动：`git commit` 之后立刻 `git push` 到已跟踪的 remote。不要等用户再吩咐一声。这覆盖了原始 Prompt 4/11 的「禁止 git push」。
+每批交付通过验证后由集成人统一提交，随即推送到个人 fork 的功能分支。只读审查仅返回报告。
 
 用户明确要求仅本地提交时，完成 commit 后停止，不推送、不创建 PR、不发布或部署。
 

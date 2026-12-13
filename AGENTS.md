@@ -8,6 +8,45 @@
 > prompt archive and must not be loaded as a current execution plan.
 > Brand theme and release copy are centralized in `docs/140-liangxiang-brand.md`.
 
+## Project workflow
+
+- Use the single primary checkout. The integrator fetches `upstream/main`,
+  records its SHA and coordinates one feature branch. No per-version clones or
+  worktrees. Never switch branches during parallel work. Preserve existing changes.
+  Isolate test data and profiles. If testing requires a source copy, use at
+  most one disposable snapshot in the system temp directory. Prefer `git archive`
+  of the exact candidate commit. Identify any uncommitted overlay, verify what
+  was tested, then remove the snapshot. Never develop in the copy.
+- Only primary research and discussion may use Ultra. Hand implementation,
+  commands, verification and Git operations to an execution session before
+  acting on an Ultra discussion. Use `gpt-6.3-astra` at
+  `xhigh` (Extra High ceiling) for execution, testing, integration and review.
+  Codex loads `.codex/config.toml` and project roles only in trusted projects.
+  Verify both effective defaults before dispatch. If the project layer or
+  role is unavailable, use a fresh context with `fork_turns="none"`,
+  `model="gpt-6.3-astra"` and `reasoning_effort="xhigh"`. Supply the same
+  role instructions explicitly. Never pass a model alone, inherit Ultra,
+  accept fallback to Low or change trust settings without permission.
+- The integrator assigns disjoint file scopes, serializes shared edits and
+  build outputs, and owns the checklist, staging, commit and push for the batch.
+  Each handoff states goal, base, scope, exclusions, acceptance criteria,
+  changes, checks run and gaps. Contributors return results without switching
+  branches, committing, pushing, publishing or deploying.
+- For a multi-agent delivery, freeze the integrated diff and request an
+  independent `integration_reviewer` in a fresh context. Provide requirements,
+  base, candidate SHA or exact diff, relevant sources and test evidence.
+  A [custom role](https://developers.openai.com/codex/subagents/) inherits
+  sandbox permissions. Use a read-only parent or read-only snapshot, otherwise
+  supply the evidence directly for review without tool calls. No edits, external
+  actions or self-approval. The reviewer reports only to the integrator.
+  Record findings, gaps, fixes and independent rechecks of affected changes.
+  Insufficient evidence remains open. Review-only work ends at the report.
+- Use `docs/WORK_TRACKER.md` for ongoing tasks, handoffs and review outcomes.
+  Check items only with evidence, reopen regressions, retain unresolved items
+  and link historical records. Keep approval separate. Review never replaces
+  build, install, backend, privacy or PR gates and grants no release authority.
+  Read §15 in full before delivery, even if the initial instructions are truncated.
+
 ## Cumulative wallet and market candidate
 
 The approved extension in `docs/MARKET_WALLET.md` supersedes the daily-only
@@ -1268,12 +1307,7 @@ For substantial work:
 7. fix failures before considering the phase complete
 8. update docs when contracts/integration seams change
 
-Maintain a concise visible checklist for ongoing multi-step work in
-`docs/WORK_TRACKER.md`. Add new requests without dropping unfinished items;
-mark each completed item with its verification evidence and show progress to
-the user. Keep pending approval distinct from implementation and testing.
-Reopen an item if a regression is found; never use checked boxes as a substitute
-for the final build/install/backend gates.
+Follow the [project workflow](#project-workflow) for each delivery.
 
 ### Client payload budget (reviewable project budget)
 
@@ -1295,12 +1329,6 @@ flow, or community backend contract) must bump `package.json` `version` and
 `PLUGIN_VERSION` in the same change. Never ship new behavior under an old
 version number. Keep both strings identical; `tests/manifest.spec.ts` guards
 this. Historical changelog entries stay frozen.
-
-Current explicit user exception (2026-10-12 model-rule/settlement batch): keep
-the package/plugin/server numbers unchanged while this batch is developed and
-commit/push the verified batch together. This is unreleased source, not a new
-1.1.6 artifact. Before any formal publication/deployment, stamp the appropriate
-new release/build identity and run the normal release gates.
 
 Before preparing npm or GitHub release copy, read and follow
 `.agents/skills/liangxiang-release-notes/SKILL.md`. The client update dialog
@@ -1372,7 +1400,7 @@ manual action to the user before proceeding; do not rename their Profile.
 An account-wide setting may be changed only when the user explicitly requests
 that specific setting and value; project maintenance is not such authorization.
 Run `node scripts/install-privacy-hooks.mjs` once per clone; it installs shared
-pre-commit, commit-msg and pre-push checks for all worktrees. Never bypass them.
+pre-commit, commit-msg and pre-push checks. Never bypass them.
 Run `node scripts/ci/check-privacy.mjs --message <file>` on externally posted
 text before publishing it. Required upstream CI includes `privacy`.
 Policies use phrase digests; do not add private literals as rules or fixtures.
@@ -1384,9 +1412,8 @@ Community collaboration: `liang-today/dsh-liangxiang` uses `main` as its only
 active integration branch. Every developer, including the maintainer, works in
 a personal fork. Local `origin` and the default push remote must be the fork;
 `upstream` fetches the community repository and has a disabled push URL.
-Concurrent work uses separate worktrees/directories, never another checkout.
 
-Create non-default feature branches from current upstream main, push to a
+Create non-default feature branches from current `upstream/main`, push to a
 personal fork owned by the PR author (User, not an organization), and submit
 PRs to upstream main. Sync main before merging. Required gates are
 privacy, all three locked-dependency platforms, and full packed installation,
@@ -1408,7 +1435,7 @@ their first contribution. Never claim that platform restriction is disabled,
 or add privileged PR-code execution to avoid it.
 Source integration does not authorize npm, Release/Tag, Pages or deployment.
 
-After every completed change in this repository, **before considering the
+For each completed delivery, the integrator must, **before considering the
 task done**:
 
 1. `git commit` with a descriptive message

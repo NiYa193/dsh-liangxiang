@@ -26,7 +26,9 @@ import type {
   V1Broadcast,
   V1Case,
   V1PersonalState,
+  V1PersonalStateResponse,
   V1Snapshot,
+  V1SnapshotResponse,
   V1VoteResult,
 } from '../shared/backend-v1.ts'
 import { businessDayEndsAt, createBusinessDateProvider, type Clock } from '../shared/business-date.ts'
@@ -109,6 +111,11 @@ export class BackendLiangService implements LiangHostService {
   private historyInFlight: Promise<void> | null = null
   private snapshotInFlight: Promise<void> | null = null
   private snapshotSequenceApplied = 0
+  // Retitles and broadcasts do not advance the published vote sequence.
+  // Order concurrent HTTP reads at dispatch and push frames at delivery.
+  private caseReadStarted = 0
+  private caseReadApplied = 0
+  private lastHttpCaseTime = 0
 
   private accountingAvailable = false
   /** Last-known reachability of the community authority (history excluded). */
@@ -144,7 +151,8 @@ export class BackendLiangService implements LiangHostService {
   private marketPointIsSnapshot = false
   private marketInFlight: Promise<MarketState> | null = null
   private marketRequested = false
-  private marketGeneration = 0
+  /** Invalidates in-flight reads on identity, business date or active case changes. */
+  private caseGeneration = 0
   private marketRecoveryAt: number | null = null
   private marketReadFailure: { error: unknown, at: number } | null = null
   private stopCloudStream: (() => void) | null = null
@@ -214,9 +222,10 @@ export class BackendLiangService implements LiangHostService {
     this.cloudHasFrame = false
     this.cloudEpoch = null
     this.cloudRevision = -1
-    this.resetMarketCache()
+    this.resetCaseScope()
     this.marketRequested = false
     this.pendingClaim = null
+    this.claimNotice = null
     this.deferredWalletVersion = 0
     this.personalInFlight = null
     this.installationId = installationId
@@ -276,7 +285,7 @@ export class BackendLiangService implements LiangHostService {
     this.bump()
     if (observedDate !== undefined && observedDate !== this.businessDate) {
       // Confirm a projected rollover with the server before claiming it.
-      void this.refreshBootstrap()
+      void this.refreshChangedCase(observedDate)
       return
     }
     this.scheduleClaim()
@@ -330,8 +339,8 @@ export class BackendLiangService implements LiangHostService {
     void this.market().catch(error => this.reportFailure('market', error))
   }
 
-  private resetMarketCache(): void {
-    this.marketGeneration += 1
+  private resetCaseScope(): void {
+    this.caseGeneration += 1
     this.marketState = null
     this.marketWalletVersion = -1
     this.marketPointIsSnapshot = false
@@ -366,21 +375,40 @@ export class BackendLiangService implements LiangHostService {
     return run
   }
 
+  private matchesCurrentCase(response: V1PersonalStateResponse): boolean {
+    return response.business_date === this.businessDate
+      && response.active_case.business_date === this.businessDate
+      && response.authoritative_personal_state.business_date === this.businessDate
+      && response.active_case.id === this.activeCase?.id
+  }
+
+  /** An already-running bootstrap may have read the old case before the switch. */
+  private async refreshChangedCase(date: string, caseId?: string): Promise<void> {
+    if (this.bootstrapping !== null) {
+      const installationId = this.installationId
+      await this.bootstrapping
+      if (this.installationId !== installationId || (this.businessDate === date
+        && (caseId === undefined || this.activeCase?.id === caseId))) return
+    }
+    await this.refreshBootstrap()
+  }
+
   private async refreshPersonalOnce(): Promise<void> {
     const installationId = this.installationId
+    const generation = this.caseGeneration
     if (this.disposed || installationId === null || this.bootstrap === null) return
     try {
       const response = await this.client.dailyState(installationId)
-      if (this.disposed || this.installationId !== installationId) return
-      if (response.business_date !== this.businessDate || response.active_case.id !== this.activeCase?.id) {
-        await this.refreshBootstrap()
+      if (this.disposed || generation !== this.caseGeneration) return
+      if (!this.matchesCurrentCase(response)) {
+        await this.refreshChangedCase(response.business_date, response.active_case.id)
         return
       }
       this.adoptPersonalState(response.authoritative_personal_state)
       this.setAuthorityAvailable(true)
       this.bump()
     } catch (error) {
-      if (this.disposed || this.installationId !== installationId) return
+      if (this.disposed || generation !== this.caseGeneration) return
       this.setAuthorityUnavailable(error)
       this.reportFailure('daily-state', error)
     }
@@ -396,6 +424,10 @@ export class BackendLiangService implements LiangHostService {
     // claim. The flush reports ledger + local suffix, not a restarted daily
     // total — repair reconciliation must not strand new tokens below the ratchet.
     await this.flushClaim()
+    if (this.disposed || this.installationId !== installationId) {
+      throw new BackendClientError('identity changed before vote submission', 409, 'authority_changed')
+    }
+    const generation = this.caseGeneration
     let response: Awaited<ReturnType<BackendClient['vote']>>
     try {
       response = await this.client.vote(installationId, {
@@ -407,31 +439,32 @@ export class BackendLiangService implements LiangHostService {
       if (this.disposed || this.installationId !== installationId) {
         throw new BackendClientError('identity changed while the vote was in flight; outcome belongs to the original identity', 502, 'authority_changed_uncertain')
       }
-      this.setAuthorityAvailable(true)
     } catch (error) {
       // A vote limiter response proves the authority is reachable; it is a
       // rejected action, not an outage that should lock the whole panel.
-      if (!this.disposed && this.installationId === installationId) {
+      if (!this.disposed && generation === this.caseGeneration) {
         if (error instanceof BackendClientError && error.status === 429) this.setAuthorityAvailable(true)
         else this.setAuthorityUnavailable(error)
       }
       this.reportFailure('vote', error)
       throw error
     }
-    this.adoptPersonalState(response.authoritative_personal_state)
-    // The response carries the snapshot the accepted vote published, so 梁位
-    // moves on the click. It is still the BACKEND's published row — the host
-    // never computes a ratio of its own — and adopting it needs no round trip.
-    if (response.global_snapshot.case_id === this.activeCase?.id) {
-      this.applySnapshotIfNewer(response.global_snapshot)
+    const snapshot = response.global_snapshot
+    // A late receipt still belongs to the caller, but its personal counters
+    // and published snapshot must never replace a newer case or business day.
+    if (generation === this.caseGeneration) {
+      if (snapshot.case_id !== this.activeCase?.id || snapshot.business_date !== this.businessDate
+        || response.authoritative_personal_state.business_date !== this.businessDate) {
+        await this.refreshChangedCase(snapshot.business_date, snapshot.case_id)
+      } else {
+        this.adoptPersonalState(response.authoritative_personal_state)
+        this.applySnapshotIfNewer(snapshot)
+        this.setAuthorityAvailable(true)
+        this.bump()
+      }
     }
-    this.bump()
-    if (
-      response.result.status === 'rejected'
-      && (response.result.reason === 'stale_case' || response.result.reason === 'case_not_active')
-    ) {
-      // The browser voted on a case the backend has already rotated past.
-      await this.refreshBootstrap().catch(() => undefined)
+    if (this.disposed || this.installationId !== installationId) {
+      throw new BackendClientError('identity changed while refreshing the vote result', 502, 'authority_changed_uncertain')
     }
     return { result: toDomainVoteResult(response.result, intent.count ?? 1), state: this.getWireState() }
   }
@@ -593,8 +626,8 @@ export class BackendLiangService implements LiangHostService {
     this.marketRequested = true
     if (this.marketInFlight !== null) return this.marketInFlight
     const id = this.requireIdentity()
-    const generation = this.marketGeneration
-    const current = (): boolean => !this.disposed && this.installationId === id && this.marketGeneration === generation
+    const generation = this.caseGeneration
+    const current = (): boolean => !this.disposed && this.installationId === id && this.caseGeneration === generation
     const failure = this.marketReadFailure
     const now = this.clock.now()
     // EventSource reconnects also call this method. Share the same failure
@@ -628,9 +661,9 @@ export class BackendLiangService implements LiangHostService {
   async theater(order?: StudioIntent, practice?: string): Promise<TheaterWallet> {
     if (!this.client.theater) throw new BackendClientError('点映与请愿暂未开放。', 404, 'theater_unavailable')
     const owner = this.requireIdentity()
-    const generation = this.marketGeneration
+    const generation = this.caseGeneration
     const wallet = await this.client.theater(owner, order, practice)
-    if (this.disposed || owner !== this.installationId || generation !== this.marketGeneration) {
+    if (this.disposed || owner !== this.installationId || generation !== this.caseGeneration) {
       throw new BackendClientError('社区连接已切换，请用原单号核对回执。', 409, 'authority_changed')
     }
     if (order && wallet.funding === 'community') void this.refreshBootstrap()
@@ -639,8 +672,8 @@ export class BackendLiangService implements LiangHostService {
 
   async marketPosition(intent: MarketPositionRequest): Promise<MarketPositionResponse> {
     const id = this.requireIdentity()
-    const generation = this.marketGeneration
-    const current = (): boolean => !this.disposed && this.installationId === id && this.marketGeneration === generation
+    const generation = this.caseGeneration
+    const current = (): boolean => !this.disposed && this.installationId === id && this.caseGeneration === generation
     const submit = this.client.marketPosition
     if (submit === undefined) throw new BackendClientError('community market is unavailable', 404, 'market_unavailable')
     if (!this.authorityAvailable) throw new BackendClientError('community authority is temporarily unavailable', 503, 'authority_unavailable')
@@ -674,6 +707,11 @@ export class BackendLiangService implements LiangHostService {
 
   private adoptPersonalState(personal: V1PersonalState): void {
     const previous = this.personal
+    // Daily counters are monotonic. An older read can arrive after a claim
+    // or a vote, including while the projected wallet is held separately.
+    if (previous?.business_date === personal.business_date
+      && (previous.version > personal.version || previous.claimed_effective_tokens > personal.claimed_effective_tokens
+        || previous.used_incense > personal.used_incense)) return
     const current = previous?.wallet
     if (personal.quota && previous?.quota && personal.business_date === previous.business_date) {
       personal = { ...personal, quota: { ...personal.quota,
@@ -694,6 +732,7 @@ export class BackendLiangService implements LiangHostService {
         + Math.min(covered, pending.localThrough - pending.baselineBefore))
       if (personal.claimed_effective_tokens >= pending.target) {
         this.lastClaimSent = Math.max(this.lastClaimSent, pending.target)
+        this.claimNotice = null
         this.pendingClaim = null
       }
     }
@@ -769,17 +808,24 @@ export class BackendLiangService implements LiangHostService {
     this.cloudRevision = event.revision
     this.cloudLastActivity = Date.now()
     this.cloudHasFrame = true
-    this.serverOffset = event.server_time - this.clock.now()
-    if (response !== null) {
-      if (response.business_date !== this.businessDate || response.active_case.id !== this.activeCase?.id) {
-        void this.refreshBootstrap()
-      } else if (this.applySnapshotIfNewer(response.global_snapshot)) {
-        this.activeCase = response.active_case
-        this.broadcast = response.broadcast
-        const archiveMoved = response.archive_version > this.archiveVersion
-        this.archiveVersion = response.archive_version
-        if (archiveMoved) void this.refreshHistory()
-        this.bump()
+    if (response !== null && (response.business_date !== this.businessDate || response.active_case.id !== this.activeCase?.id)) {
+      void this.refreshChangedCase(response.business_date, response.active_case.id)
+      return
+    }
+    if (response === null) {
+      if (event.server_time >= this.lastHttpCaseTime) this.serverOffset = event.server_time - this.clock.now()
+    } else {
+      // A previously unseen stream revision can predate an intervening HTTP
+      // retitle. Keep private wallet updates on their own version checks.
+      const sameSequence = response.global_snapshot.sequence === this.snapshotSequenceApplied
+      if (sameSequence && response.server_time === this.lastHttpCaseTime
+        && (response.active_case.title !== this.activeCase?.title || response.broadcast?.id !== this.broadcast?.id
+          || response.broadcast?.updated_at !== this.broadcast?.updated_at)) {
+        // Equal timestamps cannot order a retitle against HTTP. Confirm
+        // conflicting metadata without briefly painting either stale value.
+        void this.confirmCaseMetadata()
+      } else if (!sameSequence || response.server_time >= this.lastHttpCaseTime) {
+        this.adoptSnapshotRead(response, ++this.caseReadStarted)
       }
     }
     if (event.market_state !== undefined) this.adoptMarketState(event.market_state)
@@ -789,6 +835,12 @@ export class BackendLiangService implements LiangHostService {
         candle_interval_ms: event.candle_interval_ms ?? MARKET_LEGACY_CANDLE_INTERVAL_MS }
       this.bump()
     }
+  }
+
+  private async confirmCaseMetadata(): Promise<void> {
+    const generation = this.caseGeneration
+    if (this.snapshotInFlight !== null) await this.snapshotInFlight
+    if (generation === this.caseGeneration) await this.refreshSnapshot()
   }
 
   /** Fetch policy + case + personal state + snapshot in one round trip. */
@@ -803,21 +855,38 @@ export class BackendLiangService implements LiangHostService {
       : undefined
     const run = (async (): Promise<void> => {
       try {
+        let startedAt = this.clock.now()
+        let read = ++this.caseReadStarted
         let bootstrap: V1Bootstrap
         try {
           bootstrap = await this.client.bootstrap(installationId, readOptions)
         } catch (error) {
           if (!(error instanceof BackendClientError) || error.code !== 'admission_required') throw error
           await this.enrollWithPublicTicket(installationId)
+          startedAt = this.clock.now()
+          read = ++this.caseReadStarted
           bootstrap = await this.client.bootstrap(installationId, readOptions)
         }
         if (this.disposed || this.installationId !== installationId) return
-        this.adoptBootstrap(bootstrap)
+        // Even the first read can straddle midnight. Bound a reply's age
+        // by the request duration and check the backend timezone, before
+        // aligning any provisional usage. Only a fresh read advances the day.
+        for (let confirmations = 0; ; confirmations++) {
+          const elapsed = this.clock.now() - startedAt
+          if (elapsed <= 0 || createBusinessDateProvider(bootstrap.business_timezone)
+            .businessDateOf(bootstrap.server_time + elapsed) === bootstrap.business_date) break
+          // A second delayed read can also straddle midnight. Fall back to
+          // normal reconnect backoff if even the last confirmation is stale.
+          if (confirmations === 2) throw new BackendClientError('business date changed during bootstrap')
+          startedAt = this.clock.now()
+          read = ++this.caseReadStarted
+          bootstrap = await this.client.bootstrap(installationId, readOptions)
+          if (this.disposed || this.installationId !== installationId) return
+        }
+        this.adoptBootstrap(bootstrap, read)
         this.setAuthorityAvailable(true)
         this.bootstrapBackoffMs = 0
         this.bootstrapBackoffUntil = 0
-        // A fresh business date means the local claim must be re-submitted.
-        this.lastClaimSent = -1
         this.scheduleClaim()
         if (bootstrap.authoritative_personal_state.wallet !== undefined && this.cloudStreamUnsupported) {
           this.stopCloudStream?.()
@@ -853,36 +922,50 @@ export class BackendLiangService implements LiangHostService {
 
   private async refreshSnapshotOnce(): Promise<void> {
     if (this.disposed || this.installationId === null) return
-    const installationId = this.installationId
+    const generation = this.caseGeneration
     if (this.bootstrap === null) {
       await this.refreshBootstrap()
       return
     }
     try {
+      const read = ++this.caseReadStarted
       const response = await this.client.snapshot()
-      if (this.disposed || this.installationId !== installationId) return
-      this.serverOffset = response.server_time - this.clock.now()
+      if (this.disposed || generation !== this.caseGeneration) return
       if (response.business_date !== this.businessDate || response.active_case.id !== this.activeCase?.id) {
         // Rollover: personal state and case must be re-read together.
-        await this.refreshBootstrap()
+        await this.refreshChangedCase(response.business_date, response.active_case.id)
         return
       }
-      if (!this.applySnapshotIfNewer(response.global_snapshot)) return
-      this.activeCase = response.active_case
-      this.broadcast = response.broadcast
-      const archiveMoved = response.archive_version > this.archiveVersion
-      this.archiveVersion = response.archive_version
-      this.bump()
-      if (archiveMoved) void this.refreshHistory()
+      if (this.supersededCaseRead(read, response.global_snapshot)) return
+      this.lastHttpCaseTime = response.server_time
+      this.adoptSnapshotRead(response, read)
     } catch (error) {
-      if (this.disposed || this.installationId !== installationId) return
+      if (this.disposed || generation !== this.caseGeneration) return
       this.setAuthorityUnavailable(error)
       this.reportFailure('snapshot', error)
     }
   }
 
-  private applySnapshotIfNewer(snapshot: V1Snapshot): boolean {
-    if (snapshot.sequence < this.snapshotSequenceApplied) return false
+  private supersededCaseRead(read: number, snapshot: V1Snapshot): boolean {
+    return snapshot.sequence < this.snapshotSequenceApplied
+      || (snapshot.sequence === this.snapshotSequenceApplied && read < this.caseReadApplied)
+  }
+
+  private adoptSnapshotRead(response: V1SnapshotResponse, read: number): void {
+    if (response.global_snapshot.sequence < this.snapshotSequenceApplied) return
+    this.caseReadApplied = read
+    this.applySnapshotIfNewer(response.global_snapshot)
+    this.serverOffset = response.server_time - this.clock.now()
+    this.activeCase = response.active_case
+    this.broadcast = response.broadcast
+    const archiveMoved = response.archive_version > this.archiveVersion
+    this.archiveVersion = Math.max(this.archiveVersion, response.archive_version)
+    this.bump()
+    if (archiveMoved) void this.refreshHistory()
+  }
+
+  private applySnapshotIfNewer(snapshot: V1Snapshot): void {
+    if (snapshot.sequence < this.snapshotSequenceApplied) return
     this.snapshot = snapshot
     this.snapshotSequenceApplied = snapshot.sequence
     // Publication and stats revisions are different domains. A projected
@@ -896,7 +979,6 @@ export class BackendLiangService implements LiangHostService {
         current_point: { case_id: snapshot.case_id, at: snapshot.captured_at,
           up_votes: snapshot.up_votes, down_votes: snapshot.down_votes, sequence: snapshot.sequence } }
     }
-    return true
   }
 
   dispose(): void {
@@ -911,18 +993,29 @@ export class BackendLiangService implements LiangHostService {
     this.client.dispose()
   }
 
-  private adoptBootstrap(bootstrap: V1Bootstrap): void {
+  private adoptBootstrap(bootstrap: V1Bootstrap, read: number): void {
     const previousDate = this.businessDate
-    const previousSnapshot = this.snapshot
-    if (previousSnapshot !== null && previousSnapshot.case_id === bootstrap.active_case.id
-      && previousDate === bootstrap.business_date
-      && previousSnapshot.sequence > bootstrap.global_snapshot.sequence
-      && previousSnapshot.captured_at >= bootstrap.global_snapshot.captured_at) {
-      bootstrap = { ...bootstrap, global_snapshot: previousSnapshot }
+    if (this.activeCase?.id !== bootstrap.active_case.id || previousDate !== bootstrap.business_date) {
+      this.resetCaseScope()
+    } else if (this.supersededCaseRead(read, bootstrap.global_snapshot)) {
+      // A newer public update need not have carried the private ledger.
+      this.adoptPersonalState(bootstrap.authoritative_personal_state)
+      this.bump()
+      return
     }
-    if (this.activeCase?.id !== bootstrap.active_case.id || previousDate !== bootstrap.business_date) this.resetMarketCache()
+    this.caseReadApplied = read
+    this.lastHttpCaseTime = bootstrap.server_time
+    if (previousDate !== bootstrap.business_date) {
+      // Claims are scoped to the day, not the case. Never retry an old
+      // pending target or apply its notice/watermark to a new day's suffix.
+      this.pendingClaim = null
+      this.lastClaimSent = -1
+      this.claimNotice = null
+      this.deferredWalletVersion = 0
+    }
     this.serverOffset = bootstrap.server_time - this.clock.now()
-    this.dayEndsAt = businessDayEndsAt(createBusinessDateProvider(bootstrap.business_timezone), bootstrap.server_time)
+    const dates = createBusinessDateProvider(bootstrap.business_timezone)
+    this.dayEndsAt = businessDayEndsAt(dates, bootstrap.server_time)
     this.bootstrap = bootstrap
     this.activeCase = bootstrap.active_case
     this.adoptPersonalState(bootstrap.authoritative_personal_state)
@@ -931,9 +1024,12 @@ export class BackendLiangService implements LiangHostService {
     this.snapshotSequenceApplied = bootstrap.global_snapshot.sequence
     this.businessDate = bootstrap.business_date
     const archiveMoved = bootstrap.archive_version > this.archiveVersion
-    this.archiveVersion = bootstrap.archive_version
-    this.usage.alignDailyBucket(this.businessDate)
-    this.usage.setBusinessDates(createBusinessDateProvider(bootstrap.business_timezone), bootstrap.server_time)
+    this.archiveVersion = Math.max(this.archiveVersion, bootstrap.archive_version)
+    // Only the initial bucket predates the server clock. A delayed same-day
+    // bootstrap must not move newly observed next-day work into yesterday.
+    if (previousDate === '') this.usage.alignDailyBucket(this.businessDate,
+      at => dates.businessDateOf(at + this.serverOffset))
+    this.usage.setBusinessDates(dates, bootstrap.server_time)
     // On a same-day refresh, a large server balance is not evidence that new
     // post-repair local observations were included. Only an explicit pending
     // claim watermark above may advance that local prefix.
@@ -1008,9 +1104,9 @@ export class BackendLiangService implements LiangHostService {
     while (this.claimInFlight !== null) {
       await this.claimInFlight
     }
-    if (this.disposed || this.installationId !== installationId) return
-    // Claim for the BACKEND's business date: the host must not decide the day.
-    const businessDate = this.businessDate === '' ? this.usage.localBusinessDate() : this.businessDate
+    // The first bootstrap confirms both the day and the starting ledger.
+    if (this.disposed || this.installationId !== installationId || this.bootstrap === null) return
+    const businessDate = this.businessDate
     const locallyObserved = this.usage.effectiveTokensFor(businessDate)
     const ledger = this.personal?.claimed_effective_tokens ?? 0
     const target = claimableEffectiveTokens(this.personal, locallyObserved, this.displayBaseline)
@@ -1040,45 +1136,50 @@ export class BackendLiangService implements LiangHostService {
 
   private async claimOnce(attempt: PendingClaim): Promise<void> {
     const { installationId, target, businessDate } = attempt
+    const generation = this.caseGeneration
     try {
       const response = await this.client.submitClaim(installationId, target, businessDate)
-      if (this.disposed || this.installationId !== installationId) return
-      this.setAuthorityAvailable(true)
-      this.adoptPersonalState(response.authoritative_personal_state)
-      this.activeCase = response.active_case
-      this.businessDate = response.business_date
-      this.claimNotice = response.claim_notice ?? null
-      if (response.business_date !== businessDate) {
-        // Rollover: our claim raced a day change (the backend ignored a stale
-        // date). Reset the claim watermark so today's smaller totals are never
-        // skipped by yesterday's larger one — the very bug that made a new day
-        // show local incense while the server stayed at 0.
-        this.warn(
-          `[${PLUGIN_PACKAGE_NAME}] business date changed ${businessDate} -> ${response.business_date}; resetting claim watermark`,
-        )
-        this.lastClaimSent = -1
+      if (this.disposed || this.installationId !== installationId || this.pendingClaim !== attempt) return
+      const sameDay = response.business_date === businessDate && response.authoritative_personal_state.business_date === businessDate
+      const capped = sameDay && response.claim_applied !== false && response.claim_notice === 'claim_capped_absurd'
+      if (!this.matchesCurrentCase(response) && (generation === this.caseGeneration || !capped)) {
+        // A claim carries no global snapshot. Keep the last complete frame
+        // until bootstrap can install the case, counters and snapshot together.
+        await this.refreshChangedCase(response.business_date, response.active_case.id)
+        if (this.disposed || this.installationId !== installationId || this.pendingClaim !== attempt) return
+      }
+      if (!sameDay) return
+      const sameCase = this.matchesCurrentCase(response)
+      if (!sameCase && !capped) return
+      // A shared bootstrap may have read the new case just before this claim
+      // committed. Its matching acknowledgement still covers the local prefix.
+      if (sameCase) this.adoptPersonalState(response.authoritative_personal_state)
+      if (capped) {
+        // The cap is a final decision for the entire submitted prefix, even
+        // after a same-day case change. Only new usage can raise the accepted
+        // watermark. Retrying the rejected excess would bypass the guard.
+        this.displayBaseline = Math.max(this.displayBaseline, attempt.localThrough)
+        this.lastClaimSent = Math.max(this.lastClaimSent, response.authoritative_personal_state.claimed_effective_tokens)
         this.pendingClaim = null
-        this.syncDisplayBaselineFromLedger()
-        this.scheduleClaim()
       } else if (response.claim_applied === false) {
         // Stale/small target relative to the ledger; do not retry it.
         this.lastClaimSent = Math.max(this.lastClaimSent, Math.min(target, response.authoritative_personal_state.claimed_effective_tokens))
       } else {
-        // Remember the number we submitted (even if the absurd guard clamped
-        // the stored value) so a huge self-report is not retried forever.
-        this.lastClaimSent = target
+        this.lastClaimSent = Math.max(this.lastClaimSent, target)
         if (this.pendingClaim === attempt) {
-          // The absurd-claim guard may acknowledge only part of this request.
+          // Older authorities may acknowledge only part without a notice.
           const acceptedDelta = Math.max(0, response.authoritative_personal_state.claimed_effective_tokens - attempt.ledgerBefore)
           this.displayBaseline = Math.max(this.displayBaseline, attempt.baselineBefore
             + Math.min(acceptedDelta, attempt.localThrough - attempt.baselineBefore))
           this.pendingClaim = null
         }
       }
+      this.claimNotice = response.claim_notice ?? null
+      if (sameCase) this.setAuthorityAvailable(true)
       this.bump()
     } catch (error) {
-      if (this.disposed || this.installationId !== installationId) return
-      this.setAuthorityUnavailable(error)
+      if (this.disposed || this.installationId !== installationId || this.pendingClaim !== attempt) return
+      if (generation === this.caseGeneration) this.setAuthorityUnavailable(error)
       this.reportFailure('token-claim', error)
       // A failed HTTP response is not proof that the server did not commit.
       // Reconcile through an authenticated watermark before adopting SSE money

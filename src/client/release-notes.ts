@@ -5,15 +5,14 @@
  * test deliberately fails when a version bump forgets to refresh this copy.
  * This is cosmetic localStorage only and never participates in authority.
  */
-export const RELEASE_NOTES_VERSION = '2.0.1'
+export const RELEASE_NOTES_VERSION = '2.0.2-alpha.1'
 export const RELEASE_NOTES_DISPLAY_VERSION = RELEASE_NOTES_VERSION.split('-')[0]!
 export const RELEASE_NOTES_TITLE = `梁相${RELEASE_NOTES_DISPLAY_VERSION}更新介绍`
-export const RELEASE_NOTES_SLOGAN = '一日一梁，今晚揭晓。'
+export const RELEASE_NOTES_SLOGAN = '换了梁案，香火也对得上。'
 export const RELEASE_NOTES_HIGHLIGHTS = [
-  { icon: 'market', title: '一日一梁', copy: '每天一盘，9点起投入或撤回，19点封盘定梁，22点揭晓。' },
-  { icon: 'waves', title: '定时上香', copy: '在案牍设好间隔和炷数，用满今日额度就歇到明天。' },
-  { icon: 'waves', title: '六态点映', copy: '在梁股选一支有声短片，拿到票根后，24小时内随时重看。' },
-  { icon: 'waves', title: '请愿上梁小号', copy: '晚十点前投原稿，次日播出才扣香。' },
+  { icon: 'waves', title: '今日梁案', copy: '同一天换案，梁位和梁子跟着新题目一起换。' },
+  { icon: 'market', title: '本案统计', copy: '三界香火和五行香客只显示当前这一案的数字。' },
+  { icon: 'waves', title: '跨日更新', copy: '过了零点，迟到的旧消息不会再把梁案切回昨天。' },
 ] as const
 export const RELEASE_NOTES_ITEMS = RELEASE_NOTES_HIGHLIGHTS.map(item => `${item.title}　${item.copy}`)
 export const RELEASE_NOTES_GROUP_NAME = '梁相上香QQ群'

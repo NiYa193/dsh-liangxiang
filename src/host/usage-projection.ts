@@ -11,7 +11,7 @@ import { mergeDailyUsage } from './usage-ledger.ts'
 import { isDshTokenUsageBuckets, normalizeDshTokenUsage } from '../compat/dsh/token-usage.ts'
 import type { UsageObservationOrigin } from '../compat/dsh/usage-observer.ts'
 import { isSettledUsageBatch } from '../compat/dsh/settled-usage.ts'
-import { computeEffectiveTokens, DEFAULT_INCENSE_WEIGHT_POLICY, type IncenseWeightPolicy } from '../domain/index.ts'
+import { computeEffectiveTokens, DEFAULT_INCENSE_WEIGHT_POLICY, INCENSE_WEIGHT_SCALE, type IncenseWeightPolicy } from '../domain/index.ts'
 import type { BusinessDateProvider, Clock } from '../shared/business-date.ts'
 import {
   creditObservedUsage,
@@ -43,6 +43,8 @@ export class UsageProjection {
   private watermarks = new Map<string, SessionUsageWatermark>()
   private daily = new Map<string, DailyUsageRecord>()
   private sink: UsageProjectionSink | null = null
+  // The first clock read can straddle either the local or server midnight.
+  private readonly provisional = new Map<string, { base: DailyUsageRecord, rows: DailyUsageRecord[] }>()
 
   retentionFootprint(): { sessionCursors: number, dailyRows: number } {
     return { sessionCursors: this.watermarks.size, dailyRows: this.daily.size }
@@ -76,10 +78,14 @@ export class UsageProjection {
     }
     for (const [date, persisted] of daily) {
       const current = this.daily.get(date)
-      this.daily.set(date, current === undefined
-        ? { ...persisted }
-        : mergeDailyUsage(current, persisted)
-      )
+      const merged = current === undefined ? { ...persisted } : mergeDailyUsage(current, persisted)
+      this.daily.set(date, merged)
+      // A restored row that supersedes the in-memory projection also
+      // supersedes its provisional deltas. Future observations start here.
+      if (this.provisional.has(date) && merged.inputTokens === persisted.inputTokens
+        && merged.outputTokens === persisted.outputTokens && merged.weightCarry === persisted.weightCarry) {
+        this.provisional.delete(date)
+      }
     }
     for (const [sessionId, watermark] of this.watermarks) sink.putWatermark(sessionId, watermark)
     for (const [date, record] of this.daily) sink.putDailyUsage(date, record)
@@ -107,9 +113,15 @@ export class UsageProjection {
       const date = bucketDate || this.localBusinessDate()
       const previous = this.watermarks.get(sessionId)
       const day = this.recordFor(date)
+      // A live delivery can replay several completed attempts spanning the
+      // boundary. Keep the full cursor while crediting only today's requests.
+      const batch = bucketDate !== undefined && origin.kind === 'live'
+        ? { ...value, requests: value.requests.filter(request => this.dates.businessDateOf(request.endedAt) === date) }
+        : value
       const settled = creditSettledUsageBatch(
-        previous, day, value, origin, date,
+        previous, day, batch, origin, date,
         instant => this.dates.businessDateOf(instant),
+        bucketDate === undefined ? row => this.rememberProvisional(date, row) : undefined,
       )
       this.watermarks.set(sessionId, settled.watermark)
       this.sink?.putWatermark(sessionId, settled.watermark)
@@ -147,35 +159,72 @@ export class UsageProjection {
       modelId,
       now,
     )
+    if (bucketDate === undefined) this.rememberProvisional(businessDate, updated)
     this.daily.set(businessDate, updated)
     this.sink?.putDailyUsage(businessDate, updated)
     return true
   }
 
-  /**
-   * Move the host-local "today" bucket onto the authoritative business date
-   * when the two labels disagree (timezone skew). A real rollover does not
-   * hit this path: local today and backend today are the same string.
-   */
-  alignDailyBucket(authoritativeDate: string): void {
+  private rememberProvisional(date: string, record: DailyUsageRecord): void {
+    let group = this.provisional.get(date)
+    if (!group) {
+      group = { base: this.recordFor(date), rows: [] }
+      this.provisional.set(date, group)
+      // Retain the preceding local day during a delayed first connection.
+      if (this.provisional.size > 2) this.provisional.delete(this.provisional.keys().next().value!)
+    }
+    group.rows.push(record)
+  }
+
+  /** Reassign only the unanchored deltas. Seed every source day before
+   * adding anything, as one day's destination may be another day's source. */
+  alignDailyBucket(authoritativeDate: string, dateOf?: (at: number) => string): void {
     if (authoritativeDate === '') return
-    const localDate = this.localBusinessDate()
-    if (localDate === authoritativeDate) return
-    const source = this.daily.get(localDate)
-    if (source === undefined) return
-    const dest = this.daily.get(authoritativeDate) ?? EMPTY_DAILY_USAGE
-    const merged: DailyUsageRecord = dest.inputTokens === 0 && dest.outputTokens === 0
-      ? { ...source }
-      : {
-        inputTokens: dest.inputTokens + source.inputTokens,
-        outputTokens: dest.outputTokens + source.outputTokens,
-        weightCarry: dest.weightCarry + source.weightCarry,
-        observedAt: Math.max(dest.observedAt, source.observedAt),
+    const groups = this.provisional
+    if (!dateOf) {
+      // Explicit whole-bucket repair, independent of the startup path.
+      const localDate = this.localBusinessDate()
+      const source = this.daily.get(localDate)
+      if (!source || localDate === authoritativeDate) return
+      groups.clear()
+      groups.set(localDate, { base: EMPTY_DAILY_USAGE, rows: [source] })
+    }
+    const corrected = new Map<string, DailyUsageRecord>()
+    for (const [date, group] of groups) corrected.set(date, group.base)
+    let moved = false
+    for (const [sourceDate, group] of groups) {
+      let before = group.base
+      for (const after of group.rows) {
+        const date = dateOf?.(after.observedAt) ?? authoritativeDate
+        if (date !== sourceDate) moved = true
+        const dest = corrected.get(date) ?? this.recordFor(date)
+        // A Flash token may have consumed a half-token from a different
+        // day. Restore the original carry and normalize it on the actual day.
+        const carry = dest.weightCarry + after.weightCarry - before.weightCarry
+        const whole = Math.floor(carry / INCENSE_WEIGHT_SCALE)
+        const input = after.inputTokens - before.inputTokens
+        const output = after.outputTokens - before.outputTokens
+        corrected.set(date, {
+          ...after,
+          inputTokens: dest.inputTokens + input + (output === 0 ? whole : 0),
+          outputTokens: dest.outputTokens + output + (output > 0 ? whole : 0),
+          weightCarry: carry - whole * INCENSE_WEIGHT_SCALE,
+          observedAt: Math.max(dest.observedAt, after.observedAt),
+        })
+        before = after
       }
-    this.daily.set(authoritativeDate, merged)
-    this.daily.delete(localDate)
-    this.sink?.putDailyUsage(authoritativeDate, merged)
-    this.sink?.deleteDailyUsage(localDate)
+    }
+    groups.clear()
+    if (!moved) return
+    for (const [date, row] of corrected) {
+      if (row === EMPTY_DAILY_USAGE) {
+        this.daily.delete(date)
+        this.sink?.deleteDailyUsage(date)
+      } else {
+        this.daily.set(date, row)
+        this.sink?.putDailyUsage(date, row)
+      }
+    }
   }
 
   /** The host's local business date (its own timezone configuration). */
@@ -193,6 +242,7 @@ export class UsageProjection {
   }
 
   setBusinessDates(dates: BusinessDateProvider, serverTime?: number): void {
+    this.provisional.clear()
     const offset = serverTime === undefined ? 0 : serverTime - this.clock.now()
     this.dates = {
       timezone: dates.timezone,
@@ -205,6 +255,7 @@ export class UsageProjection {
    * cannot dump their cumulative usage as a new contribution.
    */
   discardDailyTotals(): void {
+    this.provisional.clear()
     const dates = [...this.daily.keys()]
     this.daily.clear()
     for (const date of dates) this.sink?.deleteDailyUsage(date)

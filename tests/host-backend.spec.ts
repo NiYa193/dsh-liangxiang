@@ -4,7 +4,7 @@
  * atomically, and the browser wire frame carries the backend's published
  * snapshot (never a locally invented ratio).
  */
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { resolveBackendConfig } from '../src/backend/config.ts'
 import { createBackendHttpApi } from '../src/backend/http.ts'
 import { LiangxiangBackendService } from '../src/backend/service.ts'
@@ -29,6 +29,7 @@ const INSTALLATION = 'inst-e2e-000001'
 const SESSION = 'session-e2e-1'
 
 interface Stack {
+  client: BackendClient
   host: BackendLiangService
   backend: LiangxiangBackendService
   clock: ReturnType<typeof createMutableClock>
@@ -95,7 +96,8 @@ describe('final DSH usage with static model rates', () => {
     )
     const append = (type: string, data: unknown) => {
       const event = type === 'assistant/message' ? session.append(type, data, { surfaceOp: 'append' }) : session.append(type, data)
-      listener?.(session, event)
+      // The native session uses wall time. Deliver its events on this stack's fixed Host clock.
+      listener?.(session, { ...event, time: s.clock.now() })
     }
     try {
       expect(frame(s).personal.remainingIncense).toBe(10)
@@ -146,9 +148,10 @@ async function startStack(
     start?: number
     signedIdentity?: CommunityKeypair
     existingFingerprintOwner?: CommunityKeypair
-    beforeBootstrap?: (host: BackendLiangService, clock: ReturnType<typeof createMutableClock>) => void
+    beforeBootstrap?: (host: BackendLiangService, clock: ReturnType<typeof createMutableClock>, client: BackendClient) => void
     backendReportedWeights?: typeof DEFAULT_INCENSE_WEIGHT_POLICY
     beforeClaimAcknowledgement?: (tokens: number) => Promise<void>
+    disableCloudStream?: boolean
     onCloudEvent?: (event: MarketStreamEvent) => void
   } = {},
 ): Promise<Stack> {
@@ -195,6 +198,7 @@ async function startStack(
     baseUrl: `http://127.0.0.1:${address.port}`,
     signer: () => identityRef.current,
   })
+  if (hostOptions.disableCloudStream) delete client.subscribeEvents
   if (hostOptions.onCloudEvent !== undefined && client.subscribeEvents !== undefined) {
     const subscribe = client.subscribeEvents
     client.subscribeEvents = (id, callbacks) => subscribe(id, { ...callbacks, onEvent: event => {
@@ -219,12 +223,13 @@ async function startStack(
     identityRef,
   })
   host.setAccountingAvailable(true)
-  hostOptions.beforeBootstrap?.(host, clock)
+  hostOptions.beforeBootstrap?.(host, clock, client)
   if (hostOptions.signedIdentity === undefined) host.attachIdentity(INSTALLATION)
   else host.attachCommunityIdentity(hostOptions.signedIdentity)
   await host.refreshBootstrap()
 
   stack = {
+    client,
     host,
     backend,
     clock,
@@ -842,6 +847,510 @@ describe('online voting', () => {
     expect(outcome.result.status).toBe('accepted')
     // The vote flushed the claim first, so the backend recorded it.
     expect(s.backend.dailyState(INSTALLATION).authoritative_personal_state.claimed_effective_tokens).toBe(50_000)
+  })
+})
+
+/** Pause delivery only after the backend has committed and the HTTP client has validated the reply. */
+function holdReply<Args extends unknown[], Result>(request: (...args: Args) => Promise<Result>) {
+  const received = Promise.withResolvers<void>()
+  const gate = Promise.withResolvers<void>()
+  return {
+    received: received.promise,
+    release: gate.resolve,
+    request: async (...args: Args) => {
+      const result = await request(...args)
+      received.resolve()
+      await gate.promise
+      return result
+    },
+  }
+}
+
+describe('Host case consistency', () => {
+  async function setup(signed = false) {
+    // Exercise real HTTP in a fixed order. A concurrent SSE bootstrap would
+    // mask which response first discovered the switch.
+    const s = await startStack({}, {
+      disableCloudStream: true,
+      ...(signed ? { signedIdentity: generateCommunityKeypair('a'.repeat(64)) } : {}),
+    })
+    const owner = s.host.installation!
+    const initial = frame(s)
+    const frames = [initial]
+    s.host.subscribe(() => frames.push(s.host.getWireState()))
+    const observe = (total: number) => observePro(s.host, SESSION, usage(total, 0, 0, 0), { kind: 'live', firstLiveSeq: 0 })
+    const held = holdReply(s.client.submitClaim)
+    const claims = vi.spyOn(s.client, 'submitClaim').mockImplementationOnce(held.request)
+    return { s, owner, initial, frames, observe, held, claims }
+  }
+
+  function checkFrames(frames: ReturnType<typeof frame>[]) {
+    const dates = frames.map(wire => wire.businessDate)
+    expect(dates).toEqual([...dates].sort())
+    for (const wire of frames) {
+      expect(wire.activeCase.businessDate).toBe(wire.businessDate)
+      expect(wire.global.caseId).toBe(wire.activeCase.id)
+    }
+  }
+
+  for (const signed of [false, true]) {
+    const label = signed ? 'signed' : 'unsigned'
+
+    it(label + ' adopts a same-day case discovered by a claim with its full published snapshot', async () => {
+      const { s, initial, observe, held, frames, claims } = await setup(signed)
+      const next = s.backend.publishCase('申报先看到新案').active_case
+      const other = 'inst-other-case-voter'
+      s.backend.applyTokenClaim(other, { claim_business_date: next.business_date, claimed_effective_tokens: 50_000 })
+      const { global_snapshot: snapshot } = s.backend.vote(other, {
+        case_id: next.id, vote_type: 'down', request_id: 'req-switch-other-vote',
+      })
+      observe(50_000)
+      await held.received
+      observe(51_234)
+      held.release()
+      const total = initial.personal.effectiveTokensToday + 51_234
+      await waitFor(() => frame(s).personal.confirmedEffectiveTokensToday === total, 'both same-day claims')
+      const current = frame(s)
+      expect(current.activeCase).toMatchObject({ id: next.id, title: next.title })
+      checkFrames(frames)
+      expect(current.global).toMatchObject({ caseId: next.id, downVotes: 1, uniqueVoters: 1, sequence: snapshot.sequence })
+      expect(claims.mock.calls.map(([, target]) => target)).toEqual([total - 1_234, total])
+    })
+
+    it(label + ' ignores a late previous-day claim and submits only the new-day suffix once', async () => {
+      const { s, owner, initial, observe, held, frames, claims } = await setup(signed)
+      observe(100_000)
+      await held.received
+      try {
+        s.clock.advance(DAY_MS)
+        await s.host.refreshBootstrap()
+        expect(frame(s).businessDate).not.toBe(initial.businessDate)
+        observe(101_234)
+      } finally { held.release() }
+      const today = s.backend.bootstrap(owner)
+      const expected = (today.authoritative_personal_state.starter_tokens ?? 0) + 1_234
+      const outcome = await s.host.vote({ caseId: today.active_case.id, voteType: 'up', requestId: 'req-switch-next-vote' })
+      expect(outcome.result.status).toBe('accepted')
+      checkFrames(frames)
+      expect(claims.mock.calls).toEqual([
+        [owner, initial.personal.effectiveTokensToday + 100_000, initial.businessDate],
+        [owner, expected, today.business_date],
+      ])
+      expect(outcome.state.personal.confirmedEffectiveTokensToday).toBe(expected)
+      expect(s.backend.dailyState(owner).authoritative_personal_state.claimed_effective_tokens).toBe(expected)
+    })
+  }
+
+  it('preserves the newer same-day case and ledger after a delayed claim from the prior case', async () => {
+    const { s, owner, observe, held, frames, claims } = await setup()
+    observe(50_000)
+    await held.received
+    const next = s.backend.publishCase('申报晚到前已换案').active_case
+    s.backend.applyTokenClaim(owner, { claim_business_date: next.business_date, claimed_effective_tokens: 150_000 })
+    await s.host.refreshBootstrap()
+    const start = frames.length
+    observe(51_234)
+    held.release()
+    await s.host.vote({ caseId: next.id, voteType: 'up', requestId: 'req-switch-same-day' })
+    checkFrames(frames)
+    expect(frames.slice(start).every(wire => wire.activeCase.id === next.id
+      && wire.personal.confirmedEffectiveTokensToday! >= 150_000)).toBe(true)
+    expect(claims.mock.calls.map(([, target]) => target)).toEqual([50_000, 151_234])
+    expect(frame(s).personal.confirmedEffectiveTokensToday).toBe(151_234)
+  })
+
+  it.each(['before', 'after'])('handles a pending bootstrap read %s publication but before the claim', async timing => {
+    const { s, observe, held, frames, claims } = await setup()
+    if (timing === 'after') s.backend.publishCase('刷新前换案')
+    const older = holdReply(s.client.bootstrap)
+    const reads = vi.spyOn(s.client, 'bootstrap').mockImplementationOnce(older.request)
+    const pending = s.host.refreshBootstrap()
+    await older.received
+    if (timing === 'before') s.backend.publishCase('刷新期间换案')
+    const next = s.backend.ensureActiveCase()
+    observe(50_000)
+    await held.received
+    held.release()
+    // Drain the claim continuations before allowing the pre-claim read to complete.
+    await new Promise<void>(resolve => setImmediate(resolve))
+    older.release()
+    await pending
+    await waitFor(() => frame(s).activeCase.id === next.id && frame(s).personal.confirmedEffectiveTokensToday === 50_000,
+      'a complete fresh case after the stale read')
+    checkFrames(frames)
+    expect(reads).toHaveBeenCalledTimes(timing === 'before' ? 2 : 1)
+    expect(claims).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['Asia/Shanghai', 'UTC'])('preserves usage at midnight during the first bootstrap in %s', async timezone => {
+    const targets: number[] = []
+    const s = await startStack({}, {
+      start: Date.UTC(2026, 7, 16, 15, 59, 59), timezone, disableCloudStream: true,
+      beforeBootstrap: (host, clock, client) => {
+        const read = client.bootstrap
+        vi.spyOn(client, 'bootstrap').mockImplementationOnce(async (...args) => {
+          const yesterday = await read(...args)
+          clock.advance(2_000)
+          observePro(host, SESSION, usage(1_000, 0, 0, 0), { kind: 'live', firstLiveSeq: 0 })
+          return yesterday
+        })
+      },
+      beforeClaimAcknowledgement: async tokens => { targets.push(tokens) },
+    })
+    expect(frame(s).businessDate).toBe('2026-08-17')
+    expect(frame(s).accounting.inputTokensToday).toBe(1_000)
+    await waitFor(() => frame(s).personal.confirmedEffectiveTokensToday === 1_000, 'first new-day credit')
+    expect(targets).toEqual([1_000])
+  })
+
+  it('keeps hydrated usage on yesterday when fresh startup usage spans the backend midnight', async () => {
+    const previous = { inputTokens: 50_000, outputTokens: 0, weightCarry: 0, observedAt: FIXED_NOW }
+    const saved = new Map([['2026-08-16', previous]])
+    const targets: number[] = []
+    const s = await startStack({}, {
+      start: Date.UTC(2026, 7, 16, 15, 59, 59), timezone: 'UTC', disableCloudStream: true,
+      beforeBootstrap: (host, clock, client) => {
+        host.hydrateUsage(new Map([[SESSION, { inputHwm: 50_000, outputHwm: 0 }]]), saved, {
+          putWatermark: () => undefined,
+          putDailyUsage: (day, record) => saved.set(day, record),
+          deleteDailyUsage: day => saved.delete(day),
+        })
+        const read = client.bootstrap
+        vi.spyOn(client, 'bootstrap').mockImplementationOnce(async (...args) => {
+          const yesterday = await read(...args)
+          clock.advance(2_000)
+          observePro(host, SESSION, usage(51_000, 0, 0, 0), { kind: 'live', firstLiveSeq: 0 })
+          return yesterday
+        })
+      },
+      beforeClaimAcknowledgement: async tokens => { targets.push(tokens) },
+    })
+    await waitFor(() => frame(s).personal.confirmedEffectiveTokensToday !== 0, 'the startup suffix')
+    expect(targets).toEqual([1_000])
+    expect(saved.get('2026-08-16')).toEqual(previous)
+    expect(saved.get('2026-08-17')?.inputTokens).toBe(1_000)
+  })
+
+  it.each([0, 2_000])('keeps both sides of local midnight in the same server day with %i later tokens', async later => {
+    const targets: number[] = []
+    const s = await startStack({}, {
+      start: Date.UTC(2026, 7, 16, 23, 59, 59), timezone: 'UTC', disableCloudStream: true,
+      beforeBootstrap: (host, clock, client) => {
+        const observe = (total: number) => observePro(host, SESSION, usage(total, 0, 0, 0), { kind: 'live', firstLiveSeq: 0 })
+        const read = client.bootstrap
+        vi.spyOn(client, 'bootstrap').mockImplementationOnce(async (...args) => {
+          const response = await read(...args)
+          observe(1_000)
+          clock.advance(2_000)
+          if (later) observe(1_000 + later)
+          return response
+        })
+      },
+      beforeClaimAcknowledgement: async tokens => { targets.push(tokens) },
+    })
+    expect(frame(s).businessDate).toBe('2026-08-17')
+    expect(frame(s).accounting.inputTokensToday).toBe(1_000 + later)
+    await waitFor(() => frame(s).personal.confirmedEffectiveTokensToday === 1_000 + later, 'both local days')
+    expect(targets).toEqual([1_000 + later])
+  })
+
+  it('keeps a winning late hydrate out of the provisional usage suffix', async () => {
+    const s = await startStack({}, {
+      start: Date.UTC(2026, 7, 16, 16, 30), timezone: 'UTC', disableCloudStream: true,
+      beforeBootstrap: host => {
+        const observe = (total: number) => observePro(host, SESSION, usage(total, 0, 0, 0), { kind: 'live', firstLiveSeq: 0 })
+        observe(500)
+        host.hydrateUsage(new Map([[SESSION, { inputHwm: 50_000, outputHwm: 0 }]]),
+          new Map([['2026-08-16', { inputTokens: 50_000, outputTokens: 0, weightCarry: 0, observedAt: FIXED_NOW }]]),
+          { putWatermark: () => undefined, putDailyUsage: () => undefined, deleteDailyUsage: () => undefined })
+        observe(51_000)
+      },
+    })
+    expect(frame(s).accounting.inputTokensToday).toBe(1_000)
+  })
+
+  it.each([
+    ['UTC', false], ['Asia/Shanghai', false], ['UTC', true], ['Asia/Shanghai', true],
+  ] as const)('splits a settlement batch at backend midnight in %s (anchored %s)', async (timezone, anchored) => {
+    const observe = (host: BackendLiangService, clock: Stack['clock']) => {
+      const request = { model: 'deepseek-v4-pro', provider: 'deepseek-official', outputTokens: 0 }
+      host.observeUsage(SESSION, {
+        kind: 'settled-requests', throughOffset: 6,
+        requests: [
+          { ...request, startOffset: 1, endOffset: 3, endedAt: clock.now() - 2_000, inputTokens: 50_000 },
+          { ...request, startOffset: 4, endOffset: 6, endedAt: clock.now(), inputTokens: 1_000 },
+        ],
+      }, { kind: 'live', firstLiveSeq: 0 })
+    }
+    const s = await startStack({}, {
+      start: Date.UTC(2026, 7, 16, 16, 0, 1), timezone, disableCloudStream: true,
+      beforeBootstrap: (host, clock) => { if (!anchored) observe(host, clock) },
+    })
+    if (anchored) observe(s.host, s.clock)
+    expect(frame(s).accounting.inputTokensToday).toBe(1_000)
+    await waitFor(() => frame(s).personal.confirmedEffectiveTokensToday === 1_000, 'only the new-day request')
+  })
+
+  it('separates half-rate startup usage on either side of the backend midnight', async () => {
+    const s = await startStack({}, {
+      start: Date.UTC(2026, 7, 16, 15, 59, 59), timezone: 'UTC', disableCloudStream: true,
+      beforeBootstrap: (host, clock, client) => {
+        const read = client.bootstrap
+        vi.spyOn(client, 'bootstrap').mockImplementationOnce(async (...args) => {
+          const yesterday = await read(...args)
+          const observe = (total: number) => host.observeUsage(SESSION, usage(total, 0, 0, 0),
+            { kind: 'live', firstLiveSeq: 0 }, 'deepseek-flash')
+          observe(5)
+          clock.advance(2_000)
+          observe(6)
+          return yesterday
+        })
+      },
+    })
+    expect(frame(s).accounting.inputTokensToday).toBe(0)
+    s.host.observeUsage(SESSION, usage(7, 0, 0, 0), { kind: 'live', firstLiveSeq: 0 }, 'deepseek-flash')
+    await waitFor(() => frame(s).personal.confirmedEffectiveTokensToday === 1, 'two new-day half-rate tokens')
+    expect(frame(s).accounting.inputTokensToday).toBe(1)
+  })
+
+  it.each([2, 3])('bounds midnight confirmations after %i consecutive delayed reads', async delays => {
+    let reads = 0
+    const s = await startStack({}, {
+      disableCloudStream: true,
+      beforeBootstrap: (_host, clock, client) => {
+        const read = client.bootstrap
+        client.bootstrap = async (...args) => {
+          const response = await read(...args)
+          if (++reads <= delays) clock.advance(DAY_MS)
+          return response
+        }
+      },
+    })
+    expect(reads).toBe(3)
+    expect(frame(s).authorityAvailable).toBe(delays === 2)
+    if (delays === 2) expect(frame(s).businessDate).toBe(s.backend.businessDate())
+    else expect(s.host.hasCommunityAuthority).toBe(false)
+  })
+
+  it.each([
+    ['bootstrap', 'snapshot', 0],
+    ['snapshot', 'bootstrap', 0],
+    ['bootstrap', 'push', 60_000],
+    ['snapshot', 'push', 60_000],
+  ] as const)('keeps the %s reply behind a later %s retitle at unchanged sequence (offset %i)', async (slow, fast, offset) => {
+    let push!: (event: MarketStreamEvent) => void
+    const s = await startStack({}, {
+      clockOffsetMs: 3_600_000,
+      beforeBootstrap: (_host, _clock, client) => {
+        client.subscribeEvents = (_id, callbacks) => { push = callbacks.onEvent; return () => undefined }
+      },
+    })
+    const initial = frame(s)
+    // Only the bootstrap carries this independent, newer personal watermark.
+    s.backend.applyTokenClaim(INSTALLATION, { claim_business_date: initial.businessDate, claimed_effective_tokens: 50_000 })
+    const bootstrap = holdReply(s.client.bootstrap)
+    const snapshot = holdReply(s.client.snapshot)
+    const held = slow === 'bootstrap' ? bootstrap : snapshot
+    if (slow === 'bootstrap') s.client.bootstrap = bootstrap.request
+    else s.client.snapshot = snapshot.request
+    s.clock.advance(offset)
+    const pending = slow === 'bootstrap' ? s.host.refreshBootstrap() : s.host.refreshSnapshot()
+    await held.received
+    s.clock.advance(-offset)
+    s.backend.retitleActiveCase('同日新标题')
+    const notice = s.backend.setBroadcast('本次更新', 'important', 1)
+    if (fast === 'push') {
+      s.clock.advance(1) // Strictly newer than the initial HTTP frame, still behind the held read's clock.
+      push({ schema_version: 1, epoch: 'retitle', revision: 1, server_time: s.clock.now(), snapshot: s.backend.snapshotResponse() })
+    } else if (fast === 'bootstrap') await s.host.refreshBootstrap()
+    else await s.host.refreshSnapshot()
+    const current = frame(s)
+    expect(current.global).toEqual(initial.global)
+    expect(current.activeCase.title).toBe('同日新标题')
+    expect(current.broadcast?.id).toBe(notice.id)
+    const frames = [current]
+    s.host.subscribe(() => frames.push(s.host.getWireState()))
+    held.release()
+    await pending
+    for (const wire of [...frames, frame(s)]) {
+      expect(wire.activeCase).toEqual(current.activeCase)
+      expect(wire.broadcast).toEqual(current.broadcast)
+    }
+    expect(s.host.dayEndTiming()?.now).toBe(s.clock.now())
+    expect(frame(s).personal.confirmedEffectiveTokensToday).toBe(slow === 'bootstrap' || fast === 'bootstrap' ? 50_000 : 0)
+  })
+
+  it.each([
+    ['bootstrap', 1_000], ['snapshot', 1_000], ['bootstrap', 0], ['snapshot', 0],
+  ] as const)('keeps a delayed push behind %s (lag %i) and accepts the next fresh revision', async (path, lag) => {
+    let push!: (event: MarketStreamEvent) => void
+    const s = await startStack({}, {
+      beforeBootstrap: (_host, _clock, client) => {
+        client.subscribeEvents = (_id, callbacks) => { push = callbacks.onEvent; return () => undefined }
+      },
+    })
+    const capture = (revision: number): MarketStreamEvent => ({
+      schema_version: 1, epoch: 'same-stream', revision, server_time: s.clock.now(), snapshot: s.backend.snapshotResponse(),
+    })
+    push(capture(1))
+    const delayed = capture(2)
+    s.clock.advance(lag)
+    s.backend.retitleActiveCase('网络读取的新标题')
+    const notice = s.backend.setBroadcast('新广播', 'important', 1)
+    if (path === 'bootstrap') await s.host.refreshBootstrap()
+    else await s.host.refreshSnapshot()
+    const current = frame(s)
+    expect(current.activeCase.title).toBe('网络读取的新标题')
+    expect(current.broadcast?.id).toBe(notice.id)
+    const confirmation = vi.spyOn(s.client, 'snapshot')
+    push(delayed)
+    expect(confirmation).toHaveBeenCalledTimes(lag === 0 ? 1 : 0)
+    expect(frame(s).activeCase).toEqual(current.activeCase)
+    if (lag === 0) await s.host.refreshSnapshot()
+    expect(frame(s).activeCase).toEqual(current.activeCase)
+    expect(frame(s).broadcast).toEqual(current.broadcast)
+    expect(s.host.dayEndTiming()?.now).toBe(s.clock.now())
+    s.clock.advance(lag)
+    s.backend.retitleActiveCase('随后推送的新标题')
+    push(capture(3))
+    if (lag === 0) {
+      expect(confirmation).toHaveBeenCalledTimes(2)
+      await waitFor(() => frame(s).activeCase.title === '随后推送的新标题', 'same-time retitle confirmed')
+    }
+    expect(frame(s).activeCase.title).toBe('随后推送的新标题')
+    expect(frame(s).global).toEqual(current.global)
+    expect(s.host.dayEndTiming()?.now).toBe(s.clock.now())
+  })
+
+  it('settles a capped claim once across a same-day case change and sends only subsequent usage', async () => {
+    const s = await startStack({ LIANGXIANG_ABSURD_CLAIM_TOKENS: '50000' }, { disableCloudStream: true })
+    const held = holdReply(s.client.submitClaim)
+    const claims = vi.spyOn(s.client, 'submitClaim').mockImplementationOnce(held.request)
+    const oldCase = frame(s).activeCase.id
+    const observe = (total: number) => observePro(s.host, SESSION, usage(total, 0, 0, 0), { kind: 'live', firstLiveSeq: 0 })
+    observe(100_000)
+    await held.received
+    const next = s.backend.publishCase('限额后换案').active_case
+    await s.host.refreshBootstrap()
+    held.release()
+    // Voting on the archived case drains the claim queue without spending.
+    await s.host.vote({ caseId: oldCase, voteType: 'up', requestId: 'req-capped-old-case' })
+    expect(claims.mock.calls.map(([, target]) => target)).toEqual([100_000])
+    expect(frame(s).personal.confirmedEffectiveTokensToday).toBe(50_000)
+    expect(frame(s).accounting.notice).toBe('claim_capped_absurd')
+    expect(frame(s).activeCase.id).toBe(next.id)
+    observe(101_234)
+    await s.host.vote({ caseId: oldCase, voteType: 'up', requestId: 'req-capped-suffix' })
+    expect(claims.mock.calls.map(([, target]) => target)).toEqual([100_000, 51_234])
+    expect(s.backend.dailyState(INSTALLATION).authoritative_personal_state.claimed_effective_tokens).toBe(51_234)
+  })
+
+  it('keeps next-day usage observed on both sides of a delayed previous-day bootstrap', async () => {
+    const s = await startStack({}, { disableCloudStream: true })
+    const older = holdReply(s.client.bootstrap)
+    const newer = holdReply(s.client.bootstrap)
+    vi.spyOn(s.client, 'bootstrap').mockImplementationOnce(older.request).mockImplementationOnce(newer.request)
+    const claims = vi.spyOn(s.client, 'submitClaim')
+    const pending = s.host.refreshBootstrap()
+    await older.received
+    s.clock.advance(DAY_MS)
+    observePro(s.host, SESSION, usage(1_000, 0, 0, 0), { kind: 'live', firstLiveSeq: 0 })
+    older.release()
+    await newer.received
+    observePro(s.host, SESSION, usage(2_000, 0, 0, 0), { kind: 'live', firstLiveSeq: 0 })
+    newer.release()
+    await pending
+    expect(frame(s).businessDate).toBe(s.backend.businessDate())
+    expect(frame(s).accounting.inputTokensToday).toBe(2_000)
+    await waitFor(() => frame(s).personal.confirmedEffectiveTokensToday === 2_000, 'the complete new-day suffix')
+    expect(claims.mock.calls).toEqual([[INSTALLATION, 2_000, s.backend.businessDate()]])
+  })
+
+  it('waits for an authoritative date when the claim itself discovers midnight', async () => {
+    const s = await startStack({}, { disableCloudStream: true, claimDebounceMs: 60_000 })
+    const initial = frame(s)
+    const frames = [initial]
+    s.host.subscribe(() => frames.push(s.host.getWireState()))
+    const claims = vi.spyOn(s.client, 'submitClaim')
+    const observe = (total: number) => observePro(s.host, SESSION, usage(total, 0, 0, 0), { kind: 'live', firstLiveSeq: 0 })
+    observe(150_000)
+    s.clock.advance(DAY_MS)
+    const outcome = await s.host.vote({ caseId: initial.activeCase.id, voteType: 'up', requestId: 'req-switch-midnight' })
+    expect(outcome.result.status).toBe('rejected')
+    checkFrames(frames)
+    expect(outcome.state.businessDate).toBe(s.backend.businessDate())
+    expect(outcome.state.personal.confirmedEffectiveTokensToday).toBe(0)
+    observe(151_234)
+    await s.host.vote({ caseId: outcome.state.activeCase.id, voteType: 'down', requestId: 'req-switch-midnight-2' })
+    expect(claims.mock.calls).toEqual([
+      [INSTALLATION, 150_000, initial.businessDate], [INSTALLATION, 1_234, outcome.state.businessDate],
+    ])
+  })
+
+  it('isolates a late claim and a vote awaiting it when the installation changes', async () => {
+    const { s, initial, observe, held, claims } = await setup()
+    const other = 'inst-e2e-replacement'
+    s.backend.applyTokenClaim(other, { claim_business_date: initial.businessDate, claimed_effective_tokens: 150_000 })
+    const votes = vi.spyOn(s.client, 'vote')
+    observe(50_000)
+    const pending = s.host.vote({ caseId: initial.activeCase.id, voteType: 'up', requestId: 'req-original-identity' })
+    await held.received
+    s.host.attachIdentity(other)
+    await s.host.refreshBootstrap()
+    const current = frame(s)
+    held.release()
+    await expect(pending).rejects.toMatchObject({ code: 'authority_changed' })
+    expect(votes).not.toHaveBeenCalled()
+    expect(claims).toHaveBeenCalledTimes(1)
+    expect(frame(s).personal).toEqual(current.personal)
+    expect(current.personal.confirmedEffectiveTokensToday).toBe(150_000)
+    expect(s.backend.dailyState(INSTALLATION).authoritative_personal_state.used_incense).toBe(0)
+  })
+
+  it('applies a same-case claim without an extra bootstrap or reverting a newer title', async () => {
+    const { s, observe, held, claims } = await setup()
+    const reads = vi.spyOn(s.client, 'bootstrap')
+    observe(50_000)
+    await held.received
+    const changed = s.backend.retitleActiveCase('同案新标题')
+    await s.host.refreshSnapshot()
+    held.release()
+    await waitFor(() => frame(s).personal.confirmedEffectiveTokensToday === 50_000, 'the ordinary claim')
+    expect(frame(s).activeCase.title).toEqual(changed.active_case.title)
+    expect(reads).not.toHaveBeenCalled()
+    expect(claims).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps an accepted vote receipt without restoring yesterday’s personal statistics', async () => {
+    const s = await startStack({}, { disableCloudStream: true })
+    const held = holdReply(s.client.vote)
+    s.client.vote = held.request
+    observePro(s.host, SESSION, usage(50_000, 0, 0, 0), { kind: 'live', firstLiveSeq: 0 })
+    const pending = s.host.vote({ caseId: frame(s).activeCase.id, voteType: 'up', requestId: 'req-delayed-vote' })
+    await held.received
+    s.clock.advance(DAY_MS)
+    await s.host.refreshBootstrap()
+    const today = frame(s)
+    const frames = [today]
+    s.host.subscribe(() => frames.push(s.host.getWireState()))
+    held.release()
+    const outcome = await pending
+    expect(outcome.result).toMatchObject({ status: 'accepted', spentIncense: 1 })
+    expect(outcome.state.personal).toEqual(today.personal)
+    for (const wire of frames) expect(wire.personal).toEqual(today.personal)
+  })
+
+  it('rejects older same-case personal reads after a newer claim and vote', async () => {
+    const s = await startStack({}, { disableCloudStream: true })
+    const held = holdReply(s.client.dailyState)
+    s.client.dailyState = held.request
+    const read = s.host.refreshPersonal()
+    await held.received
+    observePro(s.host, SESSION, usage(50_000, 0, 0, 0), { kind: 'live', firstLiveSeq: 0 })
+    const latest = await s.host.vote({ caseId: frame(s).activeCase.id, voteType: 'down', requestId: 'req-newer-vote' })
+    held.release()
+    await read
+    expect(frame(s).personal).toEqual(latest.state.personal)
   })
 })
 

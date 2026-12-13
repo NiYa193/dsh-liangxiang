@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { updateLocalStats } from '../src/client/local-stat-lock.ts'
 import {
   deriveLocalIncenseStats,
   formatIncenseShare,
@@ -28,7 +29,7 @@ function memoryStorage(initial: Record<string, string> = {}): Storage {
 describe('local incense ledger', () => {
   it('combines a Host automatic projection without writing it back or double counting repeated frames', () => {
     const storage = memoryStorage()
-    const manual = rememberLocalIncenseVote('down', 10, '2026-08-23', storage)
+    const manual = rememberLocalIncenseVote('down', 10, '2026-08-23', '2026-08-23', storage)
     const timed = { lifetimeUp: 550, lifetimeDown: 1_000, todayUp: 550, todayDown: 1_000 }
     const before = storage.getItem(LOCAL_INCENSE_STORAGE_KEY)
     const combined = combineLocalIncenseStats(manual, timed)
@@ -78,13 +79,13 @@ describe('local incense ledger', () => {
 
   it('persists lifetime across a new business date', () => {
     const storage = memoryStorage()
-    rememberLocalIncenseVote('up', 8, '2026-08-23', storage)
-    rememberLocalIncenseVote('down', 2, '2026-08-23', storage)
+    rememberLocalIncenseVote('up', 8, '2026-08-23', '2026-08-23', storage)
+    rememberLocalIncenseVote('down', 2, '2026-08-23', '2026-08-23', storage)
     expect(readLocalIncenseStats('2026-08-24', storage)).toMatchObject({
       today: { total: 0, up: 0, down: 0 },
       lifetime: { total: 10, up: 8, down: 2 },
     })
-    expect(rememberLocalIncenseVote('up', 1, '2026-08-24', storage).lifetime.total).toBe(11)
+    expect(rememberLocalIncenseVote('up', 1, '2026-08-24', '2026-08-24', storage).lifetime.total).toBe(11)
   })
 
   it('promotes an existing 梁小号 row into the first lifetime ledger', () => {
@@ -96,5 +97,41 @@ describe('local incense ledger', () => {
       lifetime: { total: 10, up: 6, down: 4 },
     })
     expect(storage.getItem(LOCAL_INCENSE_STORAGE_KEY)).not.toBeNull()
+  })
+})
+
+describe('manual receipts across a business date change', () => {
+  it('checks the current day after acquiring the cross-tab lock', async () => {
+    const storage = memoryStorage()
+    let current = '2026-08-23'
+    const submitted = current
+    let release!: () => void
+    const wait = new Promise<void>(resolve => { release = resolve })
+    vi.stubGlobal('navigator', { locks: { request: (_name: string, update: () => void) => wait.then(update) } })
+    try {
+      const queued = updateLocalStats(() => {
+        rememberLocalIncenseVote('up', 2, submitted, current, storage)
+      })
+      current = '2026-08-24'
+      release()
+      await queued
+      expect(readLocalIncenseStats(current, storage)).toMatchObject({
+        today: { total: 0 }, lifetime: { up: 2, down: 0 },
+      })
+      expect(storage.getItem(LOCAL_EPITHET_STORAGE_KEY)).toBeNull()
+    } finally { vi.unstubAllGlobals() }
+  })
+
+  it('prevents stale tabs from rolling the shared record back on read or late acknowledgement', () => {
+    const storage = memoryStorage()
+    rememberLocalIncenseVote('down', 4, '2026-08-24', '2026-08-24', storage)
+    const newer = storage.getItem(LOCAL_INCENSE_STORAGE_KEY)
+    expect(readLocalIncenseStats('2026-08-23', storage).today.total).toBe(0)
+    expect(storage.getItem(LOCAL_INCENSE_STORAGE_KEY)).toBe(newer)
+    rememberLocalIncenseVote('up', 3, '2026-08-23', '2026-08-23', storage)
+    expect(readLocalIncenseStats('2026-08-24', storage)).toMatchObject({
+      today: { up: 0, down: 4 }, lifetime: { up: 3, down: 4 },
+    })
+    expect(JSON.parse(storage.getItem(LOCAL_EPITHET_STORAGE_KEY)!)).toEqual({ businessDate: '2026-08-24', up: 0, down: 4 })
   })
 })
